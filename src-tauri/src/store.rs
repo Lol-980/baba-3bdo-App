@@ -1,0 +1,773 @@
+#[path = "store/cloud.rs"]
+mod cloud;
+#[path = "store/legacy.rs"]
+mod legacy;
+use argon2::{
+    password_hash::{rand_core::OsRng, PasswordHash, SaltString},
+    Argon2, PasswordHasher, PasswordVerifier,
+};
+use chrono::{Datelike, Local, NaiveDate, Timelike, Utc};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+type Response<T> = Result<T, String>;
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Data {
+    people: Vec<Person>,
+    bookings: Vec<Booking>,
+    shifts: Vec<Shift>,
+    categories: Vec<Category>,
+    theme: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Person {
+    id: String,
+    name: String,
+    barber: bool,
+    active: bool,
+    start_min: i64,
+    periods: Vec<Period>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Period {
+    start: String,
+    end: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Booking {
+    id: String,
+    employee: String,
+    name: String,
+    phone: String,
+    day: String,
+    slot: Option<i64>,
+    arrived: bool,
+    done_min: Option<i64>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Shift {
+    employee: String,
+    day: String,
+    in_at: String,
+    in_epoch: i64,
+    out_at: Option<String>,
+    out_epoch: Option<i64>,
+    start_min: i64,
+    archived: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Category {
+    id: String,
+    name: String,
+    items: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Backup {
+    version: u32,
+    saved_at: String,
+    data: Data,
+}
+
+pub struct Store {
+    db: Connection,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    app: tauri::AppHandle,
+    token: Option<String>,
+    attempts: u8,
+    retry_at: Option<Instant>,
+    cloud_busy: bool,
+    progress: (usize, usize),
+    preview: Option<(String, Backup, Option<cloud::Sync>)>,
+}
+
+fn id() -> String {
+    Uuid::new_v4().to_string()
+}
+fn failure(_: impl std::fmt::Display) -> String {
+    "البيانات ما اتحفظتش أو ما اتقرتش. جرّب تاني.".into()
+}
+fn field<'a>(request: &'a Value, key: &str) -> Response<&'a str> {
+    request[key]
+        .as_str()
+        .ok_or_else(|| "راجع البيانات اللي دخلتها.".into())
+}
+fn name(request: &Value) -> Response<String> {
+    let name = field(request, "name")?.trim();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(char::is_control) {
+        return Err("اكتب اسم صحيح لحد 120 حرف.".into());
+    }
+    Ok(name.into())
+}
+fn valid_date(value: &str) -> bool {
+    value.len() == 10 && NaiveDate::parse_from_str(value, "%Y-%m-%d").is_ok()
+}
+fn valid_phone(phone: &str) -> bool {
+    phone.len() == 11 && phone.starts_with("01") && phone.bytes().all(|b| b.is_ascii_digit())
+}
+fn count(data: &Data) -> usize {
+    data.people.len()
+        + data.bookings.len()
+        + data.shifts.len()
+        + data.categories.len()
+        + data.categories.iter().map(|c| c.items.len()).sum::<usize>()
+}
+
+impl Store {
+    pub fn open(
+        path: &Path,
+        #[cfg(any(target_os = "android", target_os = "ios"))] app: tauri::AppHandle,
+    ) -> rusqlite::Result<Self> {
+        let db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS app_state (key TEXT PRIMARY KEY, payload TEXT NOT NULL);")?;
+        Ok(Self {
+            db,
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            app,
+            token: None,
+            attempts: 0,
+            retry_at: None,
+            cloud_busy: false,
+            progress: (0, 0),
+            preview: None,
+        })
+    }
+
+    fn get(&self, key: &str) -> Response<Option<String>> {
+        self.db
+            .query_row("SELECT payload FROM app_state WHERE key=?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(failure)
+    }
+
+    fn put(&self, key: &str, payload: &str) -> Response<()> {
+        self.db.execute("INSERT INTO app_state VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", params![key, payload])
+            .map_err(failure)?;
+        Ok(())
+    }
+
+    fn unlock(&mut self, request: &Value) -> Response<Value> {
+        if self.retry_at.is_some_and(|until| until > Instant::now()) {
+            return Err("استنى شوية وحاول تدخل الرقم تاني.".into());
+        }
+        let pin = field(request, "pin")?;
+        if pin.len() != 4 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("اكتب رقم سري من 4 أرقام.".into());
+        }
+        if let Some(hash) = self.get("pin")? {
+            let hash = PasswordHash::new(&hash).map_err(failure)?;
+            if Argon2::default()
+                .verify_password(pin.as_bytes(), &hash)
+                .is_err()
+            {
+                self.attempts += 1;
+                if self.attempts >= 5 {
+                    self.retry_at = Some(Instant::now() + Duration::from_secs(60));
+                    self.attempts = 0;
+                }
+                return Err("الرقم السري غلط.".into());
+            }
+        } else {
+            let salt = SaltString::generate(&mut OsRng);
+            let hash = Argon2::default()
+                .hash_password(pin.as_bytes(), &salt)
+                .map_err(failure)?;
+            self.put("pin", &hash.to_string())?;
+        }
+        self.attempts = 0;
+        self.retry_at = None;
+        self.preview = None;
+        let token = id();
+        self.token = Some(token.clone());
+        Ok(json!({"token": token}))
+    }
+
+    pub fn dispatch(&mut self, request: Value, token: Option<&str>) -> Response<Value> {
+        let action = field(&request, "action")?;
+        if action == "lock" {
+            self.token = None;
+            self.preview = None;
+            return Ok(Value::Null);
+        }
+        if action == "unlock" {
+            return self.unlock(&request);
+        }
+        if !matches!(
+            action,
+            "view" | "theme" | "book" | "booking_action" | "shift" | "call"
+        ) && (token.is_none() || token != self.token.as_deref())
+        {
+            return Err("ادخل الرقم السري للإدارة الأول.".into());
+        }
+        let now = Local::now();
+        let today = now.format("%Y-%m-%d").to_string();
+        let minute = i64::from(now.hour() * 60 + now.minute());
+        let mut data = self.load_data()?;
+        match action {
+            "view" => {
+                let day = field(&request, "day")?;
+                if !valid_date(day) {
+                    return Err("اختار يوم صحيح.".into());
+                }
+                let bookings: Vec<_> = data.bookings.iter().filter(|b| b.day == day).collect();
+                let barbers: Vec<_> = data
+                    .people
+                    .iter()
+                    .filter(|p| {
+                        p.barber && (p.active || bookings.iter().any(|b| b.employee == p.id))
+                    })
+                    .collect();
+                let staff: Vec<_> = data
+                    .people
+                    .iter()
+                    .filter(|p| p.active)
+                    .map(|p| {
+                        let shift = data.shifts.iter().rev().find(|s| {
+                            s.employee == p.id
+                                && (s.day == today || (!s.archived && s.out_at.is_none()))
+                        });
+                        json!({"id":p.id,"name":p.name,"shift":shift})
+                    })
+                    .collect();
+                return Ok(
+                    json!({"bookings":bookings,"barbers":barbers,"staff":staff,"has_pin":self.get("pin")?.is_some(),"theme":data.theme.as_deref().unwrap_or("system")}),
+                );
+            }
+            "theme" => {
+                let theme = field(&request, "theme")?;
+                if !matches!(theme, "system" | "light" | "dark") {
+                    return Err("اختار لون صحيح.".into());
+                }
+                data.theme = Some(theme.into());
+            }
+            "call" => {
+                let phone = field(&request, "phone")?;
+                if !valid_phone(phone) {
+                    return Err("رقم الموبايل مش صحيح.".into());
+                }
+                #[cfg(any(target_os = "android", target_os = "ios"))]
+                {
+                    use tauri_plugin_opener::OpenerExt;
+                    self.app
+                        .opener()
+                        .open_url(format!("tel:{phone}"), None::<&str>)
+                        .map_err(|_| "الجهاز ده مش قادر يفتح تطبيق الاتصال.")?;
+                }
+                return Ok(Value::Null);
+            }
+            "book" => {
+                let employee = field(&request, "employee")?;
+                let day = field(&request, "day")?;
+                let phone = field(&request, "phone")?;
+                let slot = match &request["slot"] {
+                    Value::Null => None,
+                    value => Some(
+                        value
+                            .as_i64()
+                            .filter(|n| (600..=1320).contains(n) && n % 30 == 0)
+                            .ok_or("اختار ميعاد صحيح.")?,
+                    ),
+                };
+                if !valid_date(day) || !valid_phone(phone) {
+                    return Err("راجع رقم الموبايل وتاريخ الحجز.".into());
+                }
+                if !data
+                    .people
+                    .iter()
+                    .any(|p| p.id == employee && p.active && p.barber)
+                {
+                    return Err("اختار حلّاق موجود.".into());
+                }
+                data.bookings.push(Booking {
+                    id: id(),
+                    employee: employee.into(),
+                    name: name(&request)?,
+                    phone: phone.into(),
+                    day: day.into(),
+                    slot,
+                    arrived: false,
+                    done_min: None,
+                });
+            }
+            "booking_action" => {
+                let booking_id = field(&request, "id")?;
+                let booking = data
+                    .bookings
+                    .iter_mut()
+                    .find(|b| b.id == booking_id)
+                    .ok_or("الحجز ده مش موجود.")?;
+                match field(&request, "change")? {
+                    "arrive" if booking.slot.is_some() && booking.done_min.is_none() => {
+                        booking.arrived = true
+                    }
+                    "finish"
+                        if booking.done_min.is_none()
+                            && (booking.slot.is_none() || booking.arrived) =>
+                    {
+                        booking.done_min = Some(minute);
+                        booking.arrived = true;
+                    }
+                    "undo" if booking.done_min.is_some() => booking.done_min = None,
+                    _ => return Err("حالة الحجز اتغيرت. حدّث الشاشة.".into()),
+                }
+            }
+            "shift" => {
+                let employee = field(&request, "employee")?;
+                let person = data
+                    .people
+                    .iter()
+                    .find(|p| p.id == employee && p.active)
+                    .ok_or("الموظف ده مش موجود.")?;
+                let open = data
+                    .shifts
+                    .iter_mut()
+                    .rev()
+                    .find(|s| s.employee == employee && s.out_at.is_none() && !s.archived);
+                match field(&request, "change")? {
+                    "check_out" => {
+                        let shift = open.ok_or("سجّل حضورك الأول.")?;
+                        if now.timestamp() < shift.in_epoch {
+                            return Err("راجع ساعة الجهاز.".into());
+                        }
+                        shift.out_at = Some(now.to_rfc3339());
+                        shift.out_epoch = Some(now.timestamp());
+                    }
+                    "check_in" => {
+                        if open.is_some()
+                            || data
+                                .shifts
+                                .iter()
+                                .any(|s| s.employee == employee && s.day == today)
+                        {
+                            return Err("الحضور متسجّل بالفعل.".into());
+                        }
+                        data.shifts.push(Shift {
+                            employee: employee.into(),
+                            day: today,
+                            in_at: now.to_rfc3339(),
+                            in_epoch: now.timestamp(),
+                            out_at: None,
+                            out_epoch: None,
+                            start_min: person.start_min,
+                            archived: false,
+                        });
+                    }
+                    _ => return Err("راجع نوع تسجيل الحضور.".into()),
+                }
+            }
+            "manager" => return Ok(json!({"people":data.people,"categories":data.categories})),
+            "add_employee" => {
+                let name = name(&request)?;
+                if data.people.iter().any(|p| p.name == name) {
+                    return Err("الاسم ده موجود. اكتب اسم تاني أو رجّع الموظف.".into());
+                }
+                let start_min = request["start_min"]
+                    .as_i64()
+                    .filter(|n| (0..1440).contains(n))
+                    .ok_or("اختار ميعاد الشغل.")?;
+                let barber = request["barber"].as_bool().ok_or("اختار وظيفة الموظف.")?;
+                data.people.push(Person {
+                    id: id(),
+                    name,
+                    barber,
+                    active: true,
+                    start_min,
+                    periods: vec![Period {
+                        start: today,
+                        end: None,
+                    }],
+                });
+            }
+            "employee_active" => {
+                let employee = field(&request, "id")?;
+                let active = request["active"].as_bool().ok_or("راجع حالة الموظف.")?;
+                let person = data
+                    .people
+                    .iter_mut()
+                    .find(|p| p.id == employee)
+                    .ok_or("الموظف ده مش موجود.")?;
+                if active != person.active {
+                    person.active = active;
+                    if active {
+                        person.periods.push(Period {
+                            start: today,
+                            end: None,
+                        });
+                    } else {
+                        if let Some(period) = person.periods.last_mut() {
+                            period.end = Some(today);
+                        }
+                        for shift in data
+                            .shifts
+                            .iter_mut()
+                            .filter(|s| s.employee == employee && s.out_at.is_none())
+                        {
+                            shift.archived = true;
+                        }
+                    }
+                }
+            }
+            "add_category" => {
+                let name = name(&request)?;
+                if data.categories.iter().any(|c| c.name == name) {
+                    return Err("النوع ده موجود.".into());
+                }
+                data.categories.push(Category {
+                    id: id(),
+                    name,
+                    items: Vec::new(),
+                });
+            }
+            "add_item" => {
+                let category_id = field(&request, "category")?;
+                let item = name(&request)?;
+                let category = data
+                    .categories
+                    .iter_mut()
+                    .find(|c| c.id == category_id)
+                    .ok_or("النوع ده مش موجود.")?;
+                if category.items.contains(&item) {
+                    return Err("الصنف ده موجود.".into());
+                }
+                category.items.push(item);
+            }
+            "report" => return report(&data, &request, &today),
+            "backup_status" => {
+                let sync = self.sync(&data)?;
+                let last_result = self.get("last_cloud_result")?;
+                return Ok(json!({
+                    "local":{"pending":sync.pending(),"last_export":sync.last_export,"last_result":last_result,"counts":{
+                        "booking":data.bookings.len(),"employee":data.people.len(),"attendance":data.shifts.len(),
+                        "period":data.people.iter().map(|p| p.periods.len()).sum::<usize>(),"category":data.categories.len(),
+                        "item":data.categories.iter().map(|c| c.items.len()).sum::<usize>(),"settings":usize::from(data.theme.is_some())
+                    }},"progress":{"active":self.cloud_busy,"total":self.progress.0,"staged":self.progress.1},"recovery_mode":false,"cloud_configured":cloud::configured()
+                }));
+            }
+            "local_create" => {
+                let Some(mut file) = self.backup_file(true)? else {
+                    return Ok(Value::Null);
+                };
+                let backup = Backup {
+                    version: 1,
+                    saved_at: Utc::now().to_rfc3339(),
+                    data,
+                };
+                serde_json::to_writer(&mut file, &backup).map_err(failure)?;
+                file.sync_all().map_err(failure)?;
+                return Ok(json!(true));
+            }
+            "local_preview" => {
+                self.preview = None;
+                let Some(file) = self.backup_file(false)? else {
+                    return Ok(Value::Null);
+                };
+                let backup: Backup =
+                    serde_json::from_slice(&read_backup(file)?).map_err(failure)?;
+                validate_backup(&backup)?;
+                let preview = id();
+                let result = json!({"id":preview,"from_cloud":false,"saved_at":backup.saved_at,"count":count(&backup.data),"pending":count(&data)});
+                self.preview = Some((preview, backup, None));
+                return Ok(result);
+            }
+            "preview_cancel" => {
+                self.preview = None;
+                return Ok(Value::Null);
+            }
+            "restore" => {
+                if self.cloud_busy {
+                    return Err("استنى لما النسخ السحابي يخلص.".into());
+                }
+                let preview_id = field(&request, "preview_id")?;
+                let (_, backup, remote_sync) = self
+                    .preview
+                    .as_ref()
+                    .filter(|(id, _, _)| id == preview_id)
+                    .ok_or("اختار النسخة تاني.")?;
+                let before = serde_json::to_string(&Backup {
+                    version: 1,
+                    saved_at: Utc::now().to_rfc3339(),
+                    data: data.clone(),
+                })
+                .map_err(failure)?;
+                let after = serde_json::to_string(&backup.data).map_err(failure)?;
+                let sync_payload = if let Some(remote) = remote_sync {
+                    serde_json::to_string(remote).map_err(failure)?
+                } else {
+                    let mut sync = self.sync(&data)?;
+                    sync.update(&backup.data);
+                    serde_json::to_string(&sync).map_err(failure)?
+                };
+                let tx = self.db.transaction().map_err(failure)?;
+                tx.execute(
+                    "INSERT INTO app_state VALUES (?1,?2)",
+                    params![format!("recovery-{}", id()), before],
+                )
+                .map_err(failure)?;
+                tx.execute("INSERT INTO app_state VALUES ('data',?1) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", [after]).map_err(failure)?;
+                tx.execute("INSERT INTO app_state VALUES ('sync',?1) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", [sync_payload]).map_err(failure)?;
+                tx.commit().map_err(failure)?;
+                self.preview = None;
+                return Ok(Value::Null);
+            }
+            "legacy_import" => {
+                let Some(file) = self.backup_file(false)? else {
+                    return Ok(Value::Null);
+                };
+                let value: Value = serde_json::from_slice(&read_backup(file)?).map_err(failure)?;
+                let added = legacy::import(&mut data, &value)?;
+                self.save(&data)?;
+                return Ok(json!(added));
+            }
+            _ => return Err("الطلب ده مش معروف.".into()),
+        }
+        self.save(&data)?;
+        Ok(Value::Null)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    fn backup_file(&self, save: bool) -> Response<Option<std::fs::File>> {
+        use tauri_plugin_dialog::DialogExt;
+        use tauri_plugin_fs::{FsExt, OpenOptions};
+        let picker = self.app.dialog().file().add_filter("BABA 3BDO", &["json"]);
+        let path = if save {
+            picker
+                .set_file_name("baba-3bdo-backup.json")
+                .blocking_save_file()
+        } else {
+            picker.blocking_pick_file()
+        };
+        let mut options = OpenOptions::new();
+        options.read(!save).write(save).truncate(save);
+        path.map(|path| self.app.fs().open(path, options).map_err(failure))
+            .transpose()
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn backup_file(&self, _save: bool) -> Response<Option<std::fs::File>> {
+        Err("اختيار الملفات متاح على نسخة الموبايل.".into())
+    }
+
+    fn load_data(&self) -> Response<Data> {
+        Ok(self
+            .get("data")?
+            .map(|raw| serde_json::from_str(&raw))
+            .transpose()
+            .map_err(failure)?
+            .unwrap_or_default())
+    }
+
+    fn save(&mut self, data: &Data) -> Response<()> {
+        let sync = self.sync(data)?;
+        let tx = self.db.transaction().map_err(failure)?;
+        for (key, payload) in [
+            ("data", serde_json::to_string(data)),
+            ("sync", serde_json::to_string(&sync)),
+        ] {
+            tx.execute("INSERT INTO app_state VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", params![key,payload.map_err(failure)?]).map_err(failure)?;
+        }
+        tx.commit().map_err(failure)
+    }
+}
+
+fn read_backup(file: std::fs::File) -> Response<Vec<u8>> {
+    use std::io::Read;
+    const MAX_BYTES: usize = 64 * 1024 * 1024;
+    let mut contents = Vec::new();
+    file.take((MAX_BYTES + 1) as u64)
+        .read_to_end(&mut contents)
+        .map_err(failure)?;
+    if contents.len() > MAX_BYTES {
+        return Err("حجم ملف النسخة كبير.".into());
+    }
+    Ok(contents)
+}
+
+fn validate_backup(backup: &Backup) -> Response<()> {
+    let data = &backup.data;
+    let mut employees = BTreeSet::new();
+    let mut bookings = BTreeSet::new();
+    let mut shifts = BTreeSet::new();
+    let mut categories = BTreeSet::new();
+    let valid_name = |name: &str| {
+        !name.trim().is_empty()
+            && name.chars().count() <= 120
+            && !name.chars().any(char::is_control)
+    };
+    let valid_minute = |minute: i64| (0..1440).contains(&minute);
+    let valid = backup.version == 1
+        && chrono::DateTime::parse_from_rfc3339(&backup.saved_at).is_ok()
+        && matches!(
+            data.theme.as_deref(),
+            None | Some("system" | "light" | "dark")
+        )
+        && data.people.iter().all(|p| {
+            employees.insert(&p.id)
+                && Uuid::parse_str(&p.id).is_ok()
+                && valid_name(&p.name)
+                && valid_minute(p.start_min)
+                && !p.periods.is_empty()
+                && p.periods.iter().all(|period| {
+                    valid_date(&period.start)
+                        && period
+                            .end
+                            .as_ref()
+                            .is_none_or(|end| valid_date(end) && end >= &period.start)
+                })
+        })
+        && data.bookings.iter().all(|b| {
+            bookings.insert(&b.id)
+                && Uuid::parse_str(&b.id).is_ok()
+                && data.people.iter().any(|p| p.id == b.employee && p.barber)
+                && valid_date(&b.day)
+                && valid_name(&b.name)
+                && valid_phone(&b.phone)
+                && b.slot.is_none_or(valid_minute)
+                && b.done_min.is_none_or(valid_minute)
+        })
+        && data.shifts.iter().all(|s| {
+            shifts.insert((&s.employee, &s.day))
+                && employees.contains(&s.employee)
+                && valid_date(&s.day)
+                && valid_minute(s.start_min)
+                && chrono::DateTime::parse_from_rfc3339(&s.in_at).is_ok_and(|time| {
+                    time.timestamp() == s.in_epoch && time.format("%Y-%m-%d").to_string() == s.day
+                })
+                && match (&s.out_at, s.out_epoch) {
+                    (None, None) => true,
+                    (Some(value), Some(epoch)) => {
+                        epoch >= s.in_epoch
+                            && chrono::DateTime::parse_from_rfc3339(value)
+                                .is_ok_and(|time| time.timestamp() == epoch)
+                    }
+                    _ => false,
+                }
+        })
+        && data.categories.iter().all(|c| {
+            categories.insert(&c.id)
+                && Uuid::parse_str(&c.id).is_ok()
+                && valid_name(&c.name)
+                && c.items.iter().all(|item| valid_name(item))
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err("ملف النسخة مش متوافق أو فيه بيانات غير صحيحة.".into())
+    }
+}
+
+fn report(data: &Data, request: &Value, today: &str) -> Response<Value> {
+    let year = request["year"]
+        .as_i64()
+        .filter(|year| (1..=9998).contains(year))
+        .ok_or("اختار سنة صحيحة.")? as i32;
+    let month = request["month"]
+        .as_u64()
+        .filter(|month| (1..=12).contains(month))
+        .ok_or("اختار شهر صحيح.")? as u32;
+    let first = NaiveDate::from_ymd_opt(year, month, 1).ok_or("اختار تاريخ صحيح.")?;
+    let dates: BTreeSet<_> = data
+        .shifts
+        .iter()
+        .filter(|shift| {
+            NaiveDate::parse_from_str(&shift.day, "%Y-%m-%d")
+                .is_ok_and(|date| date.year() == first.year() && date.month() == first.month())
+        })
+        .map(|shift| shift.day.as_str())
+        .collect();
+    let mut people = Vec::new();
+    for person in &data.people {
+        let (mut present, mut absent, mut late, mut worked) = (0, 0, 0, 0);
+        let mut days = Vec::new();
+        for date in &dates {
+            if let Some(shift) = data
+                .shifts
+                .iter()
+                .find(|s| s.employee == person.id && s.day == *date)
+            {
+                present += 1;
+                let time = chrono::DateTime::parse_from_rfc3339(&shift.in_at).map_err(failure)?;
+                let delay = (i64::from(time.hour() * 60 + time.minute()) - shift.start_min).max(0);
+                late += delay;
+                worked += shift
+                    .out_epoch
+                    .map_or(0, |out| (out - shift.in_epoch).max(0) / 60);
+                days.push(json!({"date": date, "shift": shift, "late": delay}));
+            } else if *date < today
+                && person.periods.iter().any(|p| {
+                    p.start.as_str() <= *date && p.end.as_deref().is_none_or(|end| *date < end)
+                })
+            {
+                absent += 1;
+                days.push(json!({"date": date, "shift": null, "late": 0}));
+            }
+        }
+        if person.active || !days.is_empty() {
+            people.push(json!({"name":person.name,"present":present,"absent":absent,"late":late,"worked":worked,"days":days}));
+        }
+    }
+    Ok(json!({"people": people}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn booking_and_staff_persist_with_manager_access_control() {
+        let directory = std::env::temp_dir().join(id());
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("test.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let create =
+            json!({"action":"add_employee","name":"موظف تجريبي","barber":true,"start_min":600});
+        assert!(store.dispatch(create.clone(), None).is_err());
+        let session = store
+            .dispatch(json!({"action":"unlock","pin":"1234"}), None)
+            .unwrap();
+        let token = session["token"].as_str().unwrap();
+        store.dispatch(create, Some(token)).unwrap();
+        let day = Local::now().format("%Y-%m-%d").to_string();
+        let view = json!({"action":"view","day":day});
+        let initial = store.dispatch(view.clone(), None).unwrap();
+        let employee = initial["barbers"][0]["id"].as_str().unwrap();
+        store.dispatch(json!({"action":"book","employee":employee,"name":"زبون تجريبي","phone":"01000000000","day":day,"slot":600}), None).unwrap();
+        store
+            .dispatch(
+                json!({"action":"shift","employee":employee,"change":"check_in"}),
+                None,
+            )
+            .unwrap();
+        assert!(store
+            .dispatch(
+                json!({"action":"shift","employee":employee,"change":"check_in"}),
+                None
+            )
+            .is_err());
+        drop(store);
+        let mut reopened = Store::open(&path).unwrap();
+        let after = reopened.dispatch(view, None).unwrap();
+        assert_eq!(after["bookings"][0]["employee"], employee);
+        assert_eq!(after["staff"][0]["shift"]["day"], day);
+        assert_eq!(after["has_pin"], true);
+        assert!(reopened
+            .dispatch(json!({"action":"manager"}), Some(token))
+            .is_err());
+        drop(reopened);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}

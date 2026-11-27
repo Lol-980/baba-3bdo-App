@@ -1,0 +1,240 @@
+<!DOCTYPE html><html lang="ar-EG" dir="rtl"><head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>بابا عبده · BABA 3BDO</title>
+  <link rel="stylesheet" href="styles/app.css">
+  <script src="scripts/app.js" defer=""></script>
+</head>
+<body>
+  <div id="splash" class="splash">
+<svg viewBox="0 0 200 200" width="170" height="170" aria-hidden="true">
+<g class="bl"><path d="M92 104 L100 6 L110 104Z" fill="#E2B04A"></path><path d="M100 100 L118 150" stroke="#E2B04A" stroke-width="9" stroke-linecap="round"></path><circle cx="122" cy="168" r="17" fill="none" stroke="#E2B04A" stroke-width="9"></circle></g>
+<g transform="matrix(-1 0 0 1 200 0)"><g class="bl"><path d="M92 104 L100 6 L110 104Z" fill="#F4F6F3"></path><path d="M100 100 L118 150" stroke="#F4F6F3" stroke-width="9" stroke-linecap="round"></path><circle cx="122" cy="168" r="17" fill="none" stroke="#F4F6F3" stroke-width="9"></circle></g></g>
+<circle cx="100" cy="100" r="7" fill="#C9302A"></circle>
+</svg>
+    <h1>بابا عبده</h1>
+    <span lang="en" dir="ltr">BABA 3BDO</span>
+    <button id="enter" type="button">ادخل</button>
+    <div class="pole splash-pole" aria-hidden="true"></div>
+  </div>
+
+  <header class="masthead">
+    <div class="masthead-inner">
+<div class="clock" id="clock" role="img" aria-label="الساعة"><svg viewBox="0 0 100 100" width="46" height="46" aria-hidden="true"><circle cx="50" cy="50" r="46" fill="#F4F6F3"></circle><circle cx="50" cy="50" r="39" fill="none" stroke="#0F1E33" stroke-width="6" stroke-dasharray="2 18.42" stroke-dashoffset="1" transform="rotate(-90 50 50)"></circle><line id="hh" x1="50" y1="54" x2="50" y2="29" stroke="#0F1E33" stroke-width="5" stroke-linecap="round"></line><line id="hm" x1="50" y1="56" x2="50" y2="17" stroke="#0F1E33" stroke-width="3.5" stroke-linecap="round"></line><line id="hs" x1="50" y1="60" x2="50" y2="13" stroke="#C9302A" stroke-width="1.8" stroke-linecap="round"></line><circle cx="50" cy="50" r="3.5" fill="#C9302A"></circle></svg></div>
+      <div class="brand">
+        <strong>بابا عبده</strong>
+        <span lang="en" dir="ltr">BABA 3BDO</span>
+      </div>
+      <div class="head-actions">
+        <button id="theme" type="button" class="theme" aria-label="تغيير لون الواجهة"></button>
+        <button id="book-header" type="button" class="primary"><span aria-hidden="true">+</span> احجز لزبون</button>
+      </div>
+    </div>
+    <div class="pole header-pole" aria-hidden="true"></div>
+  </header>
+
+  <main>
+    <nav class="tabs" aria-label="أقسام التطبيق">
+      <button type="button" data-tab="book" aria-pressed="true">الحجوزات</button>
+      <button type="button" data-tab="staff" aria-pressed="false">حضور وانصراف</button>
+      <button type="button" data-tab="manager" aria-pressed="false">الإدارة</button>
+    </nav>
+    <div class="page-heading">
+      <h1 id="page-title">الحجوزات</h1>
+      <span id="today-label"></span>
+    </div>
+    <p id="message" class="notice" role="status" hidden=""></p>
+
+    <section id="tab-book" aria-labelledby="page-title">
+      <div class="date-nav">
+        <button id="prev-day" type="button">اليوم اللي فات</button>
+        <strong id="day-label"></strong>
+        <button id="next-day" type="button">اليوم الجاي</button>
+      </div>
+      <div id="stats" class="stats"></div>
+      <div id="chips" class="chips" aria-label="تصفية بالحلّاق"></div>
+      <p id="summary" class="summary"></p>
+      <div class="columns">
+        <section aria-labelledby="queue-title">
+          <h2 id="queue-title">الدور العادي <span id="queue-count" class="count"></span></h2>
+          <div class="list" id="queue"></div>
+        </section>
+        <section aria-labelledby="appts-title">
+          <h2 id="appts-title">المواعيد <span id="appt-count" class="count"></span></h2>
+          <div class="list" id="appts"></div>
+        </section>
+      </div>
+      <section id="end" class="end" aria-labelledby="tally-title" hidden="">
+        <h2 id="tally-title">حسبة آخر اليوم</h2>
+        <div class="list" id="tally"></div>
+      </section>
+    </section>
+
+    <section id="tab-staff" aria-labelledby="page-title" hidden="">
+      <div class="list" id="staff"></div>
+    </section>
+
+    <section id="tab-manager" aria-labelledby="page-title" hidden="">
+      <form class="panel gate" id="pin-form">
+        <h2 id="pin-title"></h2>
+        <p class="muted" id="pin-hint"></p>
+        <label for="pin">الرقم السري</label>
+        <input id="pin" class="pin" dir="ltr" type="password" autocomplete="off" inputmode="numeric" maxlength="4" required="" pattern="[0-9]{4}" aria-describedby="pin-error">
+        <p id="pin-error" class="field-error" role="status" hidden=""></p>
+        <button id="unlock" class="primary submit" type="submit"></button>
+      </form>
+      <div id="manager" hidden="">
+        <nav class="tabs manager-tabs" aria-label="أقسام الإدارة">
+          <button type="button" data-panel="employees" aria-pressed="true">الموظفين</button>
+          <button type="button" data-panel="report" aria-pressed="false">التقرير</button>
+          <button type="button" data-panel="categories" aria-pressed="false">الأصناف</button>
+          <button type="button" data-panel="backup" aria-pressed="false">النسخ الاحتياطي</button>
+        </nav>
+        <section id="panel-employees" aria-label="الموظفين">
+          <div class="list" id="employees"></div>
+          <form id="employee-form" class="panel section-gap">
+            <h2>ضيف موظف</h2>
+            <div class="fields">
+              <div><label for="employee-name">اسم الموظف</label><input id="employee-name" maxlength="120" placeholder="اكتب الاسم" required=""></div>
+              <div><label for="employee-start">ميعاد الشغل</label><select id="employee-start"></select></div>
+            </div>
+            <fieldset>
+              <legend>نوع الشغل</legend>
+              <div class="pills">
+                <label><input type="radio" name="employee-role" value="barber" checked=""><span>حلّاق</span></label>
+                <label><input type="radio" name="employee-role" value="other"><span>موظف</span></label>
+              </div>
+            </fieldset>
+            <button type="submit" class="primary">ضيف موظف</button>
+          </form>
+          <section id="removed-section" class="section-gap" aria-labelledby="removed-title" hidden="">
+            <h2 id="removed-title">الموظفين اللي اتشالوا</h2>
+            <div id="removed" class="list"></div>
+          </section>
+        </section>
+
+        <section id="panel-report" aria-label="التقرير" hidden="">
+          <div class="date-nav">
+            <button id="prev-month" type="button">الشهر اللي فات</button>
+            <strong id="month-label"></strong>
+            <button id="next-month" type="button">الشهر الجاي</button>
+          </div>
+          <div class="list" id="report"></div>
+        </section>
+
+        <section id="panel-categories" aria-label="الأصناف" hidden="">
+          <form id="category-form" class="panel">
+            <h2>ضيف نوع</h2>
+            <label for="category-name">اسم النوع</label>
+            <div class="inline-form">
+              <input id="category-name" maxlength="120" placeholder="مثلًا: أجهزة" required="">
+              <button type="submit" class="primary">ضيف نوع</button>
+            </div>
+          </form>
+          <div class="list section-gap" id="categories"></div>
+        </section>
+
+        <section id="panel-backup" aria-label="النسخ الاحتياطي" hidden="">
+          <div class="backup-grid">
+            <section class="panel">
+              <h2>حالة النسخ الاحتياطي</h2>
+              <dl class="status-grid" id="backup-status"></dl>
+              <div id="record-counts" class="tags"></div>
+              <p id="backup-message" class="notice" role="status" hidden=""></p>
+              <div class="progress" id="backup-progress" hidden="">
+                <progress id="progress-bar" aria-label="تقدّم النسخ"></progress>
+                <p id="progress-text" aria-live="polite"></p>
+              </div>
+            </section>
+            <section class="panel">
+              <h2>نسخة على الجهاز</h2>
+              <div class="stack">
+                <button id="local-create" type="button" class="strong">حفظ نسخة على الجهاز</button>
+                <button id="local-restore" type="button">استرجاع نسخة من الجهاز</button>
+                <button id="legacy-import" type="button">استيراد بيانات النسخة القديمة</button>
+              </div>
+            </section>
+            <form id="cloud-form" class="panel cloud-panel">
+              <h2>نسخة على قاعدة البيانات</h2>
+              <p class="muted">النسخ بيحصل لما تطلبه. تقدر تسترجع آخر نسخة اتحفظت على قاعدة البيانات.</p>
+              <div class="actions">
+                <button type="button" id="cloud-login-open">تسجيل دخول لحساب النسخ</button>
+                <button type="button" id="cloud-disconnect" hidden>خروج حساب النسخ</button>
+              </div>
+              <div class="actions">
+                <button type="submit" value="cloud_export" class="primary">حفظ نسخة على قاعدة البيانات</button>
+                <button type="submit" value="cloud_preview">استرجاع من قاعدة البيانات</button>
+              </div>
+            </form>
+          </div>
+        </section>
+        <button class="section-gap" id="lock" type="button">اقفل الإدارة</button>
+      </div>
+    </section>
+  </main>
+
+  <button id="fab" class="primary fab" type="button"><span aria-hidden="true">+</span> احجز لزبون</button>
+
+  <dialog id="booking-dialog" aria-labelledby="booking-title">
+    <form id="booking-form" class="modal" novalidate="">
+      <h2 id="booking-title">احجز لزبون</h2>
+      <p id="booking-day" class="muted"></p>
+      <label for="customer">اسم الزبون</label>
+      <input id="customer" maxlength="120" placeholder="أحمد سمير" required="" aria-describedby="customer-error">
+      <p id="customer-error" class="field-error" hidden=""></p>
+      <label for="phone">رقم الموبايل</label>
+      <input id="phone" type="tel" inputmode="numeric" dir="ltr" maxlength="24" placeholder="01012345678" required="" aria-describedby="phone-error">
+      <p id="phone-error" class="field-error" hidden=""></p>
+      <fieldset>
+        <legend>الحلّاق</legend>
+        <div class="pills" id="booking-barbers"></div>
+        <p id="barber-error" class="field-error" hidden=""></p>
+      </fieldset>
+      <fieldset>
+        <legend>طريقة الحجز</legend>
+        <div class="pills">
+          <label><input type="radio" name="booking-kind" value="queue" checked=""><span>بالدور</span></label>
+          <label><input type="radio" name="booking-kind" value="appointment"><span>بميعاد</span></label>
+        </div>
+      </fieldset>
+      <div id="slot-field" hidden="">
+        <label for="slot">الساعة</label>
+        <select id="slot" aria-describedby="slot-error"><option value="">اختار الساعة</option></select>
+        <p id="slot-error" class="field-error" hidden=""></p>
+      </div>
+      <p id="booking-error" class="field-error" role="status" hidden=""></p>
+      <div class="actions section-gap">
+        <button id="save-booking" type="submit" class="primary">احفظ</button>
+        <button id="cancel-booking" type="button">إلغاء</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="cloud-login-dialog" aria-labelledby="cloud-login-title">
+    <form class="modal" id="cloud-login-form">
+      <h2 id="cloud-login-title">حساب النسخ السحابي</h2>
+      <label for="cloud-email">البريد الإلكتروني</label>
+      <input id="cloud-email" type="email" dir="ltr" autocomplete="username" autocapitalize="none" maxlength="254" required>
+      <label for="cloud-password">كلمة السر</label>
+      <input id="cloud-password" type="password" dir="ltr" autocomplete="current-password" maxlength="1024" required>
+      <p class="field-error" id="cloud-login-error" role="status" hidden></p>
+      <div class="actions"><button type="submit" class="primary">ادخل واحفظ الجلسة</button><button type="button" id="cloud-login-cancel">إلغاء</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="restore-dialog" aria-labelledby="restore-title">
+    <section class="modal">
+      <h2 id="restore-title">تأكيد استرجاع النسخة</h2>
+      <p id="restore-info"></p>
+      <p class="notice warning" id="restore-pending"></p>
+      <p class="muted">بيانات الجهاز هتتبدّل بالنسخة المختارة. التطبيق هيحفظ نسخة أمان من البيانات الحالية الأول.</p>
+      <p id="restore-error" class="field-error" role="status" hidden=""></p>
+      <div class="actions">
+        <button id="restore-confirm" type="button" class="primary">استرجع النسخة</button>
+        <button id="restore-cancel" type="button">إلغاء</button>
+      </div>
+    </section>
+  </dialog>
+
+
+</body></html>

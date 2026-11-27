@@ -1,0 +1,32 @@
+{
+  "productName": "BABA 3BDO",
+  "version": "1.0.0",
+  "identifier": "com.baba3bdo.mobile",
+  "build": {
+    "frontendDist": "../dist",
+    "beforeBuildCommand": "npm run prepare:mobile",
+    "beforeDevCommand": "npm run prepare:mobile"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "بابا عبده",
+        "width": 1120,
+        "height": 820
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "icon": [
+      "icons/icon.png"
+    ],
+    "iOS": {
+      "minimumSystemVersion": "16.0"
+    }
+  }
+}
