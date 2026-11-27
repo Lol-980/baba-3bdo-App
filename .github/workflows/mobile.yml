@@ -55,8 +55,4 @@ jobs:
       - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - run: npm run tauri -- ios init --ci --skip-targets-install
       - name: Build iOS simulator
-        run: |
-          project="$(find src-tauri/gen/apple -maxdepth 1 -name '*.xcodeproj' -print -quit)"
-          test -n "$project"
-          scheme="$(xcodebuild -project "$project" -list -json | python3 -c 'import json,sys; print(json.load(sys.stdin)["project"]["schemes"][0])')"
-          xcodebuild -project "$project" -scheme "$scheme" -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$PWD/src-tauri/gen/apple/DerivedData" CODE_SIGNING_ALLOWED=NO ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build
+        run: npm run tauri -- ios build --ci --debug --target aarch64-sim --no-sign
