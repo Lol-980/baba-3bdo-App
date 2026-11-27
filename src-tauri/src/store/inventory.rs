@@ -29,26 +29,27 @@ impl Kind {
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Movement {
     pub(super) id: String,
-    item: String,
-    kind: Kind,
-    quantity: i64,
-    timestamp: chrono::DateTime<chrono::FixedOffset>,
-    employee: Option<String>,
+    pub(super) item: String,
+    pub(super) kind: Kind,
+    pub(super) quantity: i64,
+    pub(super) timestamp: chrono::DateTime<chrono::FixedOffset>,
+    pub(super) employee: Option<String>,
     actual: Option<i64>,
-    reverses: Option<String>,
+    pub(super) reverses: Option<String>,
 }
 
 #[derive(Serialize)]
 pub(super) struct Product<'a> {
-    id: String,
+    pub(super) id: String,
     category_id: &'a str,
     category: &'a str,
-    name: &'a str,
+    pub(super) name: &'a str,
     opening: i64,
-    balance: i64,
+    pub(super) balance: i64,
+    pub(super) retail: Option<i64>,
 }
 
-fn products(data: &Data) -> impl Iterator<Item = Product<'_>> {
+pub(super) fn products(data: &Data) -> impl Iterator<Item = Product<'_>> {
     let mut quantities: HashMap<&str, (i64, i64)> = HashMap::new();
     for entry in &data.inventory {
         let (opening, balance) = quantities.entry(&entry.item).or_default();
@@ -66,19 +67,20 @@ fn products(data: &Data) -> impl Iterator<Item = Product<'_>> {
                 let id = product_id(category, name);
                 let (opening, balance) = quantities.get(id.as_str()).copied().unwrap_or_default();
                 Product {
-                    id,
+                    id: id.clone(),
                     category_id: &category.id,
                     category: &category.name,
                     name,
                     opening,
                     balance,
+                    retail: billing::price(data, &id).and_then(|(_, retail)| retail),
                 }
             })
             .collect::<Vec<_>>()
     })
 }
 
-fn product_id(category: &Category, name: &str) -> String {
+pub(super) fn product_id(category: &Category, name: &str) -> String {
     cloud::stable(&format!("item/{}/{name}", category.id))
 }
 
@@ -137,27 +139,48 @@ pub(super) fn record(
     reception: bool,
     now: chrono::DateTime<Local>,
 ) -> Response<()> {
+    record_internal(data, request, reception, false, now)
+}
+
+pub(super) fn record_for_invoice(
+    data: &mut Data,
+    request: &Value,
+    now: chrono::DateTime<Local>,
+) -> Response<()> {
+    record_internal(data, request, false, true, now)
+}
+
+fn record_internal(
+    data: &mut Data,
+    request: &Value,
+    reception: bool,
+    allow_archived: bool,
+    now: chrono::DateTime<Local>,
+) -> Response<()> {
     let item = field(request, "item")?;
     let balance = products(data)
         .find(|product| product.id == item)
         .ok_or("الصنف ده مش موجود.")?
         .balance;
     let action = if reception {
-        "usage"
+        request["kind"].as_str().unwrap_or("usage")
     } else {
         field(request, "kind")?
     };
+    if reception && !matches!(action, "usage" | "sale") {
+        return Err("اختار استخدام داخلي أو بيع للزبون.".into());
+    }
     let employee = match request["employee"].as_str() {
         Some(id)
             if data
                 .people
                 .iter()
-                .any(|person| person.id == id && person.active) =>
+                .any(|person| person.id == id && (person.active || allow_archived)) =>
         {
             Some(id.to_owned())
         }
         Some(_) => return Err("اختار موظف موجود.".into()),
-        None if reception => return Err("اختار الموظف اللي استخدم الصنف.".into()),
+        None if reception => return Err("اختار الموظف المسؤول عن الحركة.".into()),
         None => None,
     };
     let (kind, quantity, actual, reverses) = match action {

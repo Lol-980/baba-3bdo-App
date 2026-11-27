@@ -6,7 +6,7 @@ const themeLabels = { system: "لون الجهاز", light: "فاتح", dark: "�
 const tabs = { book: "الحجوزات", staff: "حضور وانصراف الموظفين", manager: "الإدارة" };
 const countLabels = {
   booking: "الحجوزات", employee: "الموظفين", attendance: "الحضور", period: "فترات الشغل",
-  category: "الأنواع", item: "الأصناف", settings: "الإعدادات", inventory: "حركات المخزون",
+  category: "الأنواع", item: "الأصناف", settings: "الإعدادات", inventory: "حركات المخزون", invoice: "الفواتير", service: "الخدمات",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -167,7 +167,10 @@ function bookingCard(booking, barber, next, queueNumber) {
     await refreshDay();
   };
   if (done) {
-    actions.append(node("span", "badge", `خلّص ${timeLabel(booking.done_min)}`), button("تراجع", "undo", change("undo")));
+    const invoice = state.view?.invoices?.[booking.id];
+    actions.append(node("span", "badge", `خلّص ${timeLabel(booking.done_min)}`));
+    if (invoice) actions.append(button("اعرض الفاتورة", "", () => showInvoice(invoice)));
+    else actions.append(button("طلّع فاتورة", "", () => openCheckout(booking, barber)), button("تراجع", "undo", change("undo")));
   } else {
     const waiting = booking.slot !== null && !booking.arrived;
     if (booking.phone && (booking.slot === null || waiting)) {
@@ -176,7 +179,7 @@ function bookingCard(booking, barber, next, queueNumber) {
       actions.append(call);
     }
     if (booking.slot !== null && booking.arrived) actions.append(node("span", "badge", "حضر"));
-    actions.append(waiting ? button("سجّل حضور", "", change("arrive")) : button("خلّص", "strong", change("finish")));
+    actions.append(waiting ? button("سجّل حضور", "", change("arrive")) : button("خلّص وفاتورة", "strong", () => openCheckout(booking, barber)));
   }
   card.append(copy, actions);
   return card;
@@ -337,10 +340,18 @@ function renderGate() {
   text("pin-title", state.hasPin ? "دخول المدير" : "اعمل رقم سري للمدير");
   text("pin-hint", state.hasPin ? "اكتب الرقم السري عشان تدخل الإدارة." : "اختار 4 أرقام. هتحتاجهم كل مرة تدخل الإدارة.");
   text("unlock", state.hasPin ? "ادخل" : "احفظ الرقم");
+  setHidden("pin-forgot", !state.hasPin);
 }
 
 function clearManager() {
   state.token = null;
+  billingState.reportRequest++;
+  billingState.closingRequest++;
+  billingState.prices.clear();
+  for (const id of ["profit-output", "closing-output", "services"]) $(id).replaceChildren();
+  for (const id of ["service-dialog", "stock-price-dialog", "pin-dialog"]) {
+    if ($(id).open) $(id).close();
+  }
   stock.version++;
   stock.rows = [];
   $("stock-totals").replaceChildren();
@@ -392,7 +403,7 @@ function cancelRemoval() {
   intent.control.classList.remove("primary");
 }
 
-function personCard(person) {
+function personCard(person, totals = [0, 0]) {
   const role = person.barber ? "حلّاق" : "موظف";
   const detail = person.active ? role + " · ميعاد الشغل " + timeLabel(person.start_min) : "اتشال";
   const control = button(person.active ? "شيل" : "رجّعه", "", async () => {
@@ -410,16 +421,24 @@ function personCard(person) {
     if (state.filter === person.id) state.filter = null;
     await refreshManager();
   });
-  return node("article", "card", avatar(person.name), nameBlock(person.name, detail), control);
+  const actions = node("div", "actions", control);
+  if (person.barber) actions.append(button(`حجوزات الشهر · ${totals[1]} خلّصوا من ${totals[0]}`, "", async () => {
+    const now = new Date();
+    state.month = new Date(now.getFullYear(), now.getMonth(), 1);
+    billingState.reportFocus = person.id;
+    stock.view = "personnel";
+    await selectPanel("report");
+  }));
+  return node("article", "card", avatar(person.name), nameBlock(person.name, detail), actions);
 }
 
-function renderEmployees(people) {
+function renderEmployees(people, counts = {}) {
   const active = people.filter((p) => p.active);
   const removed = people.filter((p) => !p.active);
   cancelRemoval();
-  $("employees").replaceChildren(...(active.length ? active.map(personCard)
+  $("employees").replaceChildren(...(active.length ? active.map((person) => personCard(person, counts[person.id]))
     : [empty("لسه ما ضفتش موظفين. اكتب الاسم تحت وضيف أول موظف.")]));
-  $("removed").replaceChildren(...removed.map(personCard));
+  $("removed").replaceChildren(...removed.map((person) => personCard(person, counts[person.id])));
   setHidden("removed-section", !removed.length);
 }
 
@@ -443,14 +462,27 @@ function renderCategories(categories, stock = []) {
     quantity.placeholder = "0";
     const quantityLabel = node("label", "", "الكمية عند البداية");
     quantityLabel.htmlFor = quantity.id;
+    const purchase = node("input");
+    purchase.id = `purchase-${category.id}`;
+    purchase.inputMode = "decimal";
+    purchase.placeholder = "ج.م.";
+    const purchaseLabel = node("label", "", "سعر شراء الوحدة");
+    purchaseLabel.htmlFor = purchase.id;
+    const retail = node("input");
+    retail.id = `retail-${category.id}`;
+    retail.inputMode = "decimal";
+    retail.placeholder = "ج.م.";
+    const retailLabel = node("label", "", "سعر بيع الوحدة");
+    retailLabel.htmlFor = retail.id;
     const submit = node("button", "strong", "ضيف صنف");
     submit.type = "submit";
     const form = node("form", "stack", node("div", "fields",
-      node("div", "", label, input), node("div", "", quantityLabel, quantity)), submit);
+      node("div", "", label, input), node("div", "", quantityLabel, quantity),
+      node("div", "", purchaseLabel, purchase), node("div", "", retailLabel, retail)), submit);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       busy(submit, async () => {
-        await request("add_item", { category: category.id, name: input.value, quantity: Number(quantity.value || 0) });
+        await request("add_item", { category: category.id, name: input.value, quantity: Number(quantity.value || 0), purchase: moneyInput(purchase.id), retail: moneyInput(retail.id) });
         await refreshManager();
         $(id)?.focus();
       });
@@ -460,6 +492,7 @@ function renderCategories(categories, stock = []) {
       node("h4", "", product.name),
       tags([`الكمية عند البداية · ${product.opening}`, `المتبقي · ${product.balance}`]),
       node("div", "actions stock-actions",
+        button("الأسعار", "", () => openStockPrice(product)),
         button("بيع للمحل", "", () => openStock("inbound", product.id)),
         button("بيع للزبون", "", () => openStock("sale", product.id)),
         button("جرد دلوقتي", "", () => openStock("count", product.id)),
@@ -530,9 +563,12 @@ async function selectReport(mode) {
   stock.view = mode;
   setHidden("personnel-report", mode !== "personnel");
   setHidden("stock-report", mode !== "stock");
+  setHidden("profit-report", mode !== "profit");
   $("report-personnel").setAttribute("aria-pressed", String(mode === "personnel"));
   $("report-stock").setAttribute("aria-pressed", String(mode === "stock"));
-  if (mode !== "stock") return refreshManager();
+  $("report-profit").setAttribute("aria-pressed", String(mode === "profit"));
+  if (mode === "profit") return renderProfit();
+  if (mode === "personnel") return refreshManager();
   const catalog = await request("stock_catalog");
   if (stock.view !== "stock" || !state.token || state.panel !== "report") return;
   $("stock-filter").replaceChildren(new Option("كل الأصناف", ""), ...catalog.products.map((product) =>
@@ -553,6 +589,10 @@ async function showStockHistory(item) {
 function showStockBalance() {
   const product = stock.products.find((entry) => entry.id === $("stock-item").value);
   text("stock-balance", product ? `المتبقي المسجّل · ${product.balance}` : "");
+  const sale = stock.edit === "sale" || (stock.edit === "usage" && $("stock-reason").value === "sale");
+  setHidden("stock-sale-fields", !sale);
+  setMoneyInput("stock-sale-price", product?.retail);
+  setMoneyInput("stock-purchase", billingState.prices.get(product?.id)?.purchase);
 }
 
 async function openStock(kind, item = "") {
@@ -561,7 +601,11 @@ async function openStock(kind, item = "") {
   if (kind === "usage" && !catalog.employees.length) throw "ضيف موظف من الإدارة الأول.";
   stock.products = catalog.products;
   stock.edit = kind;
-  text("stock-title", stockTitles[kind]);
+  setHidden("stock-reason-field", kind !== "usage");
+  setHidden("stock-purchase-field", kind !== "inbound");
+  $("stock-reason").value = "usage";
+  $("stock-buyer").value = "";
+  text("stock-title", kind === "usage" ? "سجّل استخدام أو بيع صنف" : stockTitles[kind]);
   text("stock-quantity-label", kind === "count" ? "العدد الفعلي اللي عدّيته" : "الكمية");
   $("stock-item").replaceChildren(...catalog.products.map((product) =>
     new Option(`${product.category} · ${product.name}`, product.id)));
@@ -592,6 +636,21 @@ function renderReport(data) {
       return node("div", "report-row", node("span", "", datePart), node("span", "", info), node("span", !shift || late ? "late" : "", latePart));
     });
     const card = node("details", "panel report-card", summary, ...(rows.length ? rows : [empty("مفيش حضور متسجّل في الشهر ده.")]));
+    if (person.barber) {
+      const bookings = person.bookings || [];
+      const details = node("details", "section-gap", node("summary", "", `الحجوزات · ${person.completed} خلّصوا من ${bookings.length}`));
+      details.append(...bookings.map((booking) => {
+        const date = `${dateLabel(booking.day)} · ${booking.slot === null ? (booking.done === null ? "بالدور" : timeLabel(booking.done)) : timeLabel(booking.slot)}`;
+        const line = node("div", "invoice-line", node("span", "", `${booking.name} · ${date}`));
+        if (booking.invoice) line.append(button("الفاتورة", "", () => showInvoice(booking.invoice)));
+        else line.append(node("strong", "", booking.done === null ? "لسه" : "خلّص"));
+        return line;
+      }));
+      if (!bookings.length) details.append(empty("مفيش حجوزات للشهر ده."));
+      details.open = billingState.reportFocus === person.id;
+      card.append(details);
+    }
+    card.dataset.employee = person.id || "";
     card.open = true;
     return card;
   });
@@ -604,20 +663,32 @@ async function refreshManager() {
   const { panel } = state;
   let data;
   if (panel === "report") {
-    if (stock.view === "stock") return selectReport("stock");
+    if (stock.view === "stock" || stock.view === "profit") return selectReport(stock.view);
     const year = state.month.getFullYear();
     const month = state.month.getMonth();
     text("month-label", `${months[month]} ${year}`);
     data = await request("report", { year, month: month + 1 });
+  } else if (panel === "closing") {
+    return renderClosing();
   } else if (panel === "backup") {
     data = await request("backup_status");
   } else {
     data = await request("manager");
   }
-  if (version !== state.managerRequest) return;
-  if (panel === "employees") renderEmployees(data.people);
-  if (panel === "categories") renderCategories(data.categories, data.stock);
-  if (panel === "report") renderReport(data);
+  if (version !== state.managerRequest || state.panel !== panel) return;
+  if (panel === "employees") renderEmployees(data.people, data.barber_totals);
+  if (panel === "services") renderServices(data.services);
+  if (panel === "categories") {
+    billingState.prices = new Map((data.prices || []).map((price) => [price.item, price]));
+    renderCategories(data.categories, data.stock);
+  }
+  if (panel === "report") {
+    renderReport(data);
+    if (billingState.reportFocus) {
+      [...$("report").children].find((card) => card.dataset.employee === billingState.reportFocus)?.scrollIntoView({ block: "start" });
+      billingState.reportFocus = null;
+    }
+  }
   if (panel === "backup") renderBackup(data);
 }
 
@@ -630,6 +701,7 @@ async function selectPanel(panel) {
     setHidden(`panel-${control.dataset.panel}`, !active);
   }
   showMessage();
+  if (panel === "report") return selectReport(stock.view);
   await refreshManager();
 }
 
@@ -770,10 +842,15 @@ bindButton("theme", async () => {
 bindButton("stock-use", () => openStock("usage"));
 bindButton("stock-cancel", () => $("stock-dialog").close());
 $("stock-item").addEventListener("change", showStockBalance);
+$("stock-reason").addEventListener("change", showStockBalance);
 bindForm("stock-form", async () => {
-  const kind = stock.edit;
-  await request(kind === "usage" ? "stock_use" : "stock_record", {
+  const reception = stock.edit === "usage";
+  const kind = reception ? $("stock-reason").value : stock.edit;
+  await request(reception ? "stock_use" : "stock_record", {
     kind, item: $("stock-item").value, quantity: Number($("stock-quantity").value),
+    purchase: kind === "inbound" ? moneyInput("stock-purchase") : null,
+    sale_price: kind === "sale" ? moneyInput("stock-sale-price") : null,
+    buyer: kind === "sale" ? $("stock-buyer").value : null,
     employee: $("stock-employee").value || null
   });
   $("stock-dialog").close();
@@ -823,7 +900,16 @@ bindForm("pin-form", async () => {
   fieldError("pin-error");
   const pin = $("pin").value;
   $("pin").value = "";
-  const result = await request("unlock", { pin });
+  let result;
+  try {
+    result = await request("unlock", { pin });
+  } catch (error) {
+    if (state.hasPin && pin === "0000" && errorText(error) === "الرقم السري غلط.") {
+      openPin("reset");
+      return;
+    }
+    throw error;
+  }
   if (state.tab !== "manager" || state.managerRequest !== original) {
     if (state.tab !== "manager") await request("lock");
     return;
@@ -904,4 +990,5 @@ bindButton("restore-confirm", async () => {
   }
 }, (error) => fieldError("restore-error", errorText(error)));
 
+setupBilling();
 refreshDay().catch((error) => showMessage(errorText(error), true));

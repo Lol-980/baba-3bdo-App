@@ -65,7 +65,15 @@ impl Sync {
         }
         for mut record in previous.into_values() {
             if record.payload["deleted"] != true
-                || record.payload.get("inventory_movement").is_some()
+                || [
+                    "inventory_movement",
+                    "billing_service",
+                    "billing_invoice",
+                    "billing_price",
+                    "billing_valuation",
+                ]
+                .iter()
+                .any(|key| record.payload.get(key).is_some())
             {
                 let parent = record
                     .payload
@@ -147,6 +155,30 @@ fn flatten(data: &Data) -> Vec<(String, Value)> {
             json!({"kind":"category","deleted":true,"inventory_movement":movement}),
         ));
     }
+    for service in &data.services {
+        rows.push((
+            service.id.clone(),
+            json!({"kind":"category","deleted":true,"billing_service":service}),
+        ));
+    }
+    for bill in &data.invoices {
+        rows.push((
+            bill.id.clone(),
+            json!({"kind":"category","deleted":true,"billing_invoice":bill}),
+        ));
+    }
+    for price in &data.prices {
+        rows.push((
+            stable(&format!("billing/price/{}", price.item)),
+            json!({"kind":"category","deleted":true,"billing_price":price}),
+        ));
+    }
+    for valuation in &data.valuations {
+        rows.push((
+            stable(&format!("billing/valuation/{}", valuation.movement)),
+            json!({"kind":"category","deleted":true,"billing_valuation":valuation}),
+        ));
+    }
     rows
 }
 
@@ -167,6 +199,42 @@ fn unpack(records: &[Record]) -> Response<Data> {
             }
             data.inventory.push(movement);
             continue;
+        }
+        if row["kind"] == "category" && row["deleted"] == true {
+            macro_rules! billing_record {
+                ($key:literal, $field:ident, $ty:ty, $row_id:expr) => {
+                    if let Some(value) = row.get($key) {
+                        let entry: $ty = serde_json::from_value(value.clone()).map_err(failure)?;
+                        if ($row_id)(&entry) != record.id { return Err("سجل الفواتير أو الأسعار السحابي غير صالح.".into()); }
+                        data.$field.push(entry);
+                        continue;
+                    }
+                };
+            }
+            billing_record!(
+                "billing_service",
+                services,
+                billing::Service,
+                |item: &billing::Service| item.id.clone()
+            );
+            billing_record!(
+                "billing_invoice",
+                invoices,
+                billing::Invoice,
+                |item: &billing::Invoice| item.id.clone()
+            );
+            billing_record!(
+                "billing_price",
+                prices,
+                billing::Price,
+                |item: &billing::Price| stable(&format!("billing/price/{}", item.item))
+            );
+            billing_record!(
+                "billing_valuation",
+                valuations,
+                billing::Valuation,
+                |item: &billing::Valuation| stable(&format!("billing/valuation/{}", item.movement))
+            );
         }
         if row["deleted"] == true {
             continue;

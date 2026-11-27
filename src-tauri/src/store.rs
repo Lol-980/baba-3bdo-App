@@ -1,9 +1,13 @@
+#[path = "store/billing.rs"]
+mod billing;
 #[path = "store/cloud.rs"]
 mod cloud;
 #[path = "store/inventory.rs"]
 mod inventory;
 #[path = "store/legacy.rs"]
 mod legacy;
+#[path = "store/pin.rs"]
+mod pin;
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, SaltString},
     Argon2, PasswordHasher, PasswordVerifier,
@@ -30,6 +34,14 @@ struct Data {
     #[serde(default)]
     inventory: Vec<inventory::Movement>,
     theme: Option<String>,
+    #[serde(default)]
+    services: Vec<billing::Service>,
+    #[serde(default)]
+    invoices: Vec<billing::Invoice>,
+    #[serde(default)]
+    prices: Vec<billing::Price>,
+    #[serde(default)]
+    valuations: Vec<billing::Valuation>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -128,6 +140,7 @@ fn count(data: &Data) -> usize {
         + data.shifts.len()
         + data.categories.len()
         + data.inventory.len()
+        + data.invoices.len()
         + data.categories.iter().map(|c| c.items.len()).sum::<usize>()
 }
 
@@ -189,6 +202,9 @@ impl Store {
                 return Err("الرقم السري غلط.".into());
             }
         } else {
+            if pin == "0000" {
+                return Err("اختار رقم سري غير 0000.".into());
+            }
             let salt = SaltString::generate(&mut OsRng);
             let hash = Argon2::default()
                 .hash_password(pin.as_bytes(), &salt)
@@ -213,6 +229,9 @@ impl Store {
         if action == "unlock" {
             return self.unlock(&request);
         }
+        if action == "pin_reset" {
+            return self.pin_reset(&request);
+        }
         if !matches!(
             action,
             "view"
@@ -223,6 +242,9 @@ impl Store {
                 | "call"
                 | "stock_catalog"
                 | "stock_use"
+                | "checkout_catalog"
+                | "invoice_issue"
+                | "invoice_show"
         ) && (token.is_none() || token != self.token.as_deref())
         {
             return Err("ادخل الرقم السري للإدارة الأول.".into());
@@ -232,6 +254,19 @@ impl Store {
         let minute = i64::from(now.hour() * 60 + now.minute());
         let mut data = self.load_data()?;
         match action {
+            "pin_update" => return self.pin_update(&request),
+            "pin_settings" => return Ok(json!({"recovery": self.get("recovery_pin")?.is_some()})),
+            "checkout_catalog" => return Ok(billing::catalog(&data)),
+            "invoice_issue" => {
+                let invoice = billing::issue(&mut data, &request, now)?;
+                self.save(&data)?;
+                return Ok(invoice);
+            }
+            "invoice_show" => return billing::show(&data, &request),
+            "invoice_void" => billing::void(&mut data, &request, now)?,
+            "service_save" => billing::service(&mut data, &request)?,
+            "stock_price" => billing::update_price(&mut data, &request)?,
+            "financial_report" => return billing::financial(&data, &request),
             "view" => {
                 let day = field(&request, "day")?;
                 if !valid_date(day) {
@@ -258,7 +293,7 @@ impl Store {
                     })
                     .collect();
                 return Ok(
-                    json!({"bookings":bookings,"barbers":barbers,"staff":staff,"has_pin":self.get("pin")?.is_some(),"theme":data.theme.as_deref().unwrap_or("system")}),
+                    json!({"bookings":bookings,"barbers":barbers,"staff":staff,"has_pin":self.get("pin")?.is_some(),"has_recovery":self.get("recovery_pin")?.is_some(),"invoices":bookings.iter().filter_map(|b| billing::active_invoice(&data,&b.id).map(|invoice|(b.id.clone(),invoice))).collect::<std::collections::BTreeMap<_,_>>(),"theme":data.theme.as_deref().unwrap_or("system")}),
                 );
             }
             "theme" => {
@@ -319,6 +354,11 @@ impl Store {
             }
             "booking_action" => {
                 let booking_id = field(&request, "id")?;
+                if request["change"] == "undo"
+                    && billing::active_invoice(&data, booking_id).is_some()
+                {
+                    return Err("الغِ الفاتورة من جرد اليوم الأول.".into());
+                }
                 let booking = data
                     .bookings
                     .iter_mut()
@@ -385,12 +425,13 @@ impl Store {
             }
             "manager" => {
                 return Ok(
-                    json!({"people":data.people,"categories":data.categories,"stock":inventory::catalog(&data)["products"]}),
+                    json!({"people":data.people,"categories":data.categories,"stock":inventory::catalog(&data)["products"],"services":data.services,"prices":data.prices,"barber_totals":billing::barber_totals(&data,now.year(),now.month())}),
                 )
             }
             "stock_catalog" => return Ok(inventory::catalog(&data)),
             "stock_use" | "stock_record" => {
-                inventory::record(&mut data, &request, action == "stock_use", now)?
+                inventory::record(&mut data, &request, action == "stock_use", now)?;
+                billing::movement(&mut data, &request, None, false)?;
             }
             "stock_report" => {
                 return serde_json::to_value(inventory::report(&data, &request)?).map_err(failure)
@@ -480,7 +521,18 @@ impl Store {
                     return Err("الصنف ده موجود.".into());
                 }
                 category.items.push(item.clone());
+                let item_id = inventory::product_id(category, &item);
+                if !request["purchase"].is_null() || !request["retail"].is_null() {
+                    billing::update_price(
+                        &mut data,
+                        &json!({"item":item_id,"purchase":request["purchase"],"retail":request["retail"]}),
+                    )?;
+                }
+                let before = data.inventory.len();
                 inventory::initial(&mut data, category_id, &item, &request, now)?;
+                if data.inventory.len() > before {
+                    billing::movement(&mut data, &request, None, false)?;
+                }
             }
             "report" => return report(&data, &request, &today),
             "backup_status" => {
@@ -490,7 +542,7 @@ impl Store {
                     "local":{"pending":sync.pending(),"last_export":sync.last_export,"last_result":last_result,"counts":{
                         "booking":data.bookings.len(),"employee":data.people.len(),"attendance":data.shifts.len(),
                         "period":data.people.iter().map(|p| p.periods.len()).sum::<usize>(),"category":data.categories.len(),
-                        "item":data.categories.iter().map(|c| c.items.len()).sum::<usize>(),"settings":usize::from(data.theme.is_some()),"inventory":data.inventory.len()
+                        "item":data.categories.iter().map(|c| c.items.len()).sum::<usize>(),"settings":usize::from(data.theme.is_some()),"inventory":data.inventory.len(),"invoice":data.invoices.len(),"service":data.services.len()
                     }},"progress":{"active":self.cloud_busy,"total":self.progress.0,"staged":self.progress.1},"recovery_mode":false,"cloud_configured":cloud::configured()
                 }));
             }
@@ -602,12 +654,14 @@ impl Store {
     }
 
     fn load_data(&self) -> Response<Data> {
-        Ok(self
+        let mut data: Data = self
             .get("data")?
             .map(|raw| serde_json::from_str(&raw))
             .transpose()
             .map_err(failure)?
-            .unwrap_or_default())
+            .unwrap_or_default();
+        billing::seed(&mut data);
+        Ok(data)
     }
 
     fn save(&mut self, data: &Data) -> Response<()> {
@@ -702,7 +756,7 @@ fn validate_backup(backup: &Backup) -> Response<()> {
                 && valid_name(&c.name)
                 && c.items.iter().all(|item| valid_name(item))
         });
-    if valid && inventory::validate(data) {
+    if valid && inventory::validate(data) && billing::validate(data) {
         Ok(())
     } else {
         Err("ملف النسخة مش متوافق أو فيه بيانات غير صحيحة.".into())
@@ -755,8 +809,14 @@ fn report(data: &Data, request: &Value, today: &str) -> Response<Value> {
                 days.push(json!({"date": date, "shift": null, "late": 0}));
             }
         }
-        if person.active || !days.is_empty() {
-            people.push(json!({"name":person.name,"present":present,"absent":absent,"late":late,"worked":worked,"days":days}));
+        let bookings = if person.barber {
+            billing::barber_bookings(data, &person.id, year, month)
+        } else {
+            Vec::new()
+        };
+        let completed = bookings.iter().filter(|b| !b["done"].is_null()).count();
+        if person.active || !days.is_empty() || !bookings.is_empty() {
+            people.push(json!({"id":person.id,"name":person.name,"present":present,"absent":absent,"late":late,"worked":worked,"days":days,"barber":person.barber,"completed":completed,"bookings":bookings}));
         }
     }
     Ok(json!({"people": people}))

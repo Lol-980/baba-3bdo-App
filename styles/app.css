@@ -248,3 +248,15 @@ input, select { font-size: 16px; }
 #stock-balance { margin-block: 7px 10px; }
 #stock-form input, #stock-form select, #stock-report-form input, #stock-report-form select { min-width: 0; }
 #stock-use { margin-block-end: 12px; }
+
+.invoice-total { font-size: 1.18rem; font-weight: 800; margin-block: 12px; }
+.invoice-line { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-block: 7px; border-block-end: 1px solid var(--line); }
+.invoice-line span { min-width: 0; overflow-wrap: anywhere; }
+.invoice-line strong { flex-shrink: 0; }
+.service-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.checkout-choice { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 8px 10px; background: var(--soft); border-radius: 8px; }
+.checkout-choice input { width: 20px; min-height: 20px; margin: 0; flex: 0 0 20px; }
+.checkout-choice span { margin-inline-end: auto; }
+#stock-form label, #service-form label, #stock-price-form label, #pin-change-form label, #checkout-form label:not(.checkout-choice) {
+  display: block; margin-block: 9px 4px;
+}

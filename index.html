@@ -3,6 +3,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>بابا عبده · BABA 3BDO</title>
   <link rel="stylesheet" href="styles/app.css">
+  <script src="scripts/billing.js" defer></script>
   <script src="scripts/app.js" defer=""></script>
 </head>
 <body>
@@ -83,12 +84,15 @@
         <input id="pin" class="pin" dir="ltr" type="password" autocomplete="off" inputmode="numeric" maxlength="4" required="" pattern="[0-9]{4}" aria-describedby="pin-error">
         <p id="pin-error" class="field-error" role="status" hidden=""></p>
         <button id="unlock" class="primary submit" type="submit"></button>
+        <button id="pin-forgot" class="section-gap" type="button" hidden>نسيت الرقم السري؟</button>
       </form>
       <div id="manager" hidden="">
         <nav class="tabs manager-tabs" aria-label="أقسام الإدارة">
           <button type="button" data-panel="employees" aria-pressed="true">الموظفين</button>
           <button type="button" data-panel="report" aria-pressed="false">التقرير</button>
           <button type="button" data-panel="categories" aria-pressed="false">الأصناف</button>
+          <button type="button" data-panel="services" aria-pressed="false">الخدمات</button>
+          <button type="button" data-panel="closing" aria-pressed="false">جرد اليوم</button>
           <button type="button" data-panel="backup" aria-pressed="false">النسخ الاحتياطي</button>
         </nav>
         <section id="panel-employees" aria-label="الموظفين">
@@ -118,6 +122,7 @@
           <nav class="tabs stock-tabs" aria-label="نوع التقرير">
             <button id="report-personnel" type="button" aria-pressed="true">الحضور</button>
             <button id="report-stock" type="button" aria-pressed="false">جرد الأصناف</button>
+            <button id="report-profit" type="button" aria-pressed="false">الربح</button>
           </nav>
           <div id="personnel-report">
           <div class="date-nav">
@@ -127,6 +132,14 @@
           </div>
           <div class="list" id="report"></div>
           </div>
+          <section id="profit-report" hidden>
+            <div class="date-nav">
+              <button id="profit-prev" type="button">الشهر اللي فات</button>
+              <strong id="profit-month"></strong>
+              <button id="profit-next" type="button">الشهر الجاي</button>
+            </div>
+            <div id="profit-output" class="list section-gap"></div>
+          </section>
           <section id="stock-report" hidden>
             <form id="stock-report-form" class="panel">
               <h2>جرد الأصناف</h2>
@@ -164,6 +177,22 @@
           <div class="list section-gap" id="categories"></div>
         </section>
 
+        <section id="panel-services" aria-label="الخدمات" hidden>
+          <div class="panel"><h2>الخدمات والأسعار</h2>
+            <button id="service-add" class="primary" type="button">ضيف خدمة</button>
+          </div>
+          <div id="services" class="list section-gap"></div>
+        </section>
+
+        <section id="panel-closing" aria-label="جرد اليوم" hidden>
+          <div class="panel">
+            <h2>جرد اليوم</h2>
+            <label for="closing-day">تاريخ الجرد</label>
+            <input id="closing-day" type="date">
+          </div>
+          <div id="closing-output" class="list section-gap"></div>
+        </section>
+
         <section id="panel-backup" aria-label="النسخ الاحتياطي" hidden="">
           <div class="backup-grid">
             <section class="panel">
@@ -198,6 +227,7 @@
             </form>
           </div>
         </section>
+        <button class="section-gap" id="pin-settings" type="button">الرقم السري والاحتياطي</button>
         <button class="section-gap" id="lock" type="button">اقفل الإدارة</button>
       </div>
     </section>
@@ -246,15 +276,89 @@
       <label for="stock-item">الصنف</label>
       <select id="stock-item" required></select>
       <p id="stock-balance" class="muted" role="status"></p>
+      <div id="stock-reason-field" hidden><label for="stock-reason">نوع الحركة</label>
+        <select id="stock-reason"><option value="usage">استخدام داخل الصالون</option><option value="sale">بيع للزبون</option></select>
+      </div>
       <div class="fields">
         <div><label for="stock-quantity" id="stock-quantity-label">الكمية</label><input id="stock-quantity" type="number" inputmode="numeric" required min="1" max="1000000000" step="1"></div>
         <div id="stock-employee-field"><label for="stock-employee">الموظف</label><select id="stock-employee"></select></div>
+      </div>
+      <div id="stock-purchase-field" hidden><label for="stock-purchase">سعر شراء الوحدة</label>
+        <input id="stock-purchase" type="text" inputmode="decimal" placeholder="ج.م.">
+      </div>
+      <div id="stock-sale-fields" hidden class="fields">
+        <div><label for="stock-sale-price">سعر بيع الوحدة</label><input id="stock-sale-price" type="text" inputmode="decimal" placeholder="ج.م."></div>
+        <div><label for="stock-buyer">اسم الزبون (اختياري)</label><input id="stock-buyer" maxlength="120"></div>
       </div>
       <p id="stock-error" class="field-error" role="status" hidden></p>
       <div class="actions section-gap">
         <button id="stock-save" type="submit" class="primary">سجّل الحركة</button>
         <button id="stock-cancel" type="button">إلغاء</button>
       </div>
+    </form>
+  </dialog>
+
+  <dialog id="service-dialog" aria-labelledby="service-title">
+    <form id="service-form" class="modal">
+      <h2 id="service-title">الخدمة</h2>
+      <label for="service-name">اسم الخدمة</label><input id="service-name" required maxlength="120">
+      <label for="service-price">السعر بالجنيه</label><input id="service-price" inputmode="decimal" placeholder="لسه متحددش">
+      <p id="service-error" class="field-error" role="status" hidden></p>
+      <div class="actions section-gap"><button class="primary" type="submit">احفظ</button><button id="service-cancel" type="button">إلغاء</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="stock-price-dialog" aria-labelledby="stock-price-title">
+    <form id="stock-price-form" class="modal">
+      <h2 id="stock-price-title">أسعار الصنف</h2>
+      <label for="price-purchase">سعر شراء الوحدة الافتراضي</label><input id="price-purchase" inputmode="decimal" placeholder="ج.م.">
+      <p class="muted">السعر ده بيتستخدم للرصيد القديم اللي سعر شرائه فاضي. تقدر تحدد سعر كل دفعة جديدة وقت إضافتها.</p>
+      <label for="price-retail">سعر بيع الوحدة الافتراضي</label><input id="price-retail" inputmode="decimal" placeholder="ج.م.">
+      <p id="stock-price-error" class="field-error" role="status" hidden></p>
+      <div class="actions section-gap"><button class="primary" type="submit">احفظ</button><button id="stock-price-cancel" type="button">إلغاء</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="checkout-dialog" aria-labelledby="checkout-title">
+    <form id="checkout-form" class="modal">
+      <h2 id="checkout-title">فاتورة الحجز</h2>
+      <p id="checkout-customer" class="muted"></p>
+      <h3>الخدمات</h3><div id="checkout-services" class="list"></div>
+      <h3 class="section-gap">أصناف اتباعت للزبون</h3>
+      <div id="checkout-products" class="list"></div>
+      <div id="checkout-product-fields" class="fields">
+        <div><label for="checkout-item">الصنف</label><select id="checkout-item"></select></div>
+        <div><label for="checkout-qty">الكمية</label><input id="checkout-qty" type="number" min="1" max="9999" inputmode="numeric" value="1"></div>
+        <div><label for="checkout-price">سعر بيع الوحدة</label><input id="checkout-price" inputmode="decimal" placeholder="ج.م."></div>
+      </div>
+      <button id="checkout-add" class="section-gap" type="button">ضيف الصنف للفاتورة</button>
+      <p id="checkout-error" class="field-error" role="status" hidden></p>
+      <p id="checkout-total" class="invoice-total" role="status"></p>
+      <div class="actions">
+        <button type="submit" class="primary">احفظ واعرض الفاتورة</button>
+        <button id="checkout-skip" type="button">خلّص من غير فاتورة</button>
+        <button id="checkout-cancel" type="button">إلغاء</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="invoice-dialog" aria-labelledby="invoice-title">
+    <section class="modal">
+      <h2 id="invoice-title">فاتورة بابا عبده</h2>
+      <div id="invoice-content"></div>
+      <div class="actions section-gap"><button id="invoice-close" class="primary" type="button">تمام</button></div>
+    </section>
+  </dialog>
+
+  <dialog id="pin-dialog" aria-labelledby="pin-dialog-title">
+    <form id="pin-change-form" class="modal">
+      <h2 id="pin-dialog-title">الرقم السري</h2>
+      <p id="pin-change-hint" class="muted"></p>
+      <div id="pin-current-field"><label for="pin-current">الرقم السري الحالي</label><input id="pin-current" type="password" inputmode="numeric" maxlength="4" dir="ltr"></div>
+      <label for="pin-recovery">الرقم الاحتياطي</label><input id="pin-recovery" type="password" inputmode="numeric" maxlength="4" dir="ltr">
+      <label for="pin-new">الرقم السري الجديد</label><input id="pin-new" type="password" inputmode="numeric" maxlength="4" dir="ltr">
+      <p id="pin-change-error" class="field-error" role="status" hidden></p>
+      <div class="actions section-gap"><button class="primary" type="submit">احفظ</button><button id="pin-change-cancel" type="button">إلغاء</button></div>
     </form>
   </dialog>
 
