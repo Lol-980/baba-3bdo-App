@@ -8,7 +8,7 @@ name = "baba_3bdo_mobile"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-tauri = "2"
+tauri = { version = "2", features = [] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,7 +19,7 @@ argon2 = { version = "0.5", features = ["std"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 
 [build-dependencies]
-tauri-build = "2"
+tauri-build = { version = "2", features = [] }
 
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
 tauri-plugin-dialog = "=2.7.0"

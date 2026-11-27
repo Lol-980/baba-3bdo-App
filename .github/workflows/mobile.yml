@@ -25,7 +25,6 @@ jobs:
           rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
       - run: npm ci
       - run: node --check scripts/app.js
-      - run: npm run tauri -- android init --ci --skip-targets-install
       - run: npm run tauri -- android build --ci --apk
       - uses: actions/upload-artifact@v5
         with:

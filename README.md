@@ -13,7 +13,6 @@
 
 ```sh
 npm ci
-npm run tauri -- android init
 npm run tauri -- android build --apk
 ```
 
