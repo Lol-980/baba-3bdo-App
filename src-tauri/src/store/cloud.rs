@@ -64,7 +64,9 @@ impl Sync {
             next.push(record);
         }
         for mut record in previous.into_values() {
-            if record.payload["deleted"] != true {
+            if record.payload["deleted"] != true
+                || record.payload.get("inventory_movement").is_some()
+            {
                 let parent = record
                     .payload
                     .get("employee")
@@ -138,6 +140,13 @@ fn flatten(data: &Data) -> Vec<(String, Value)> {
     if let Some(theme) = &data.theme {
         rows.push((stable("settings"), json!({"kind":"settings","theme":theme})));
     }
+    for movement in &data.inventory {
+        // Older clients skip and preserve deleted category records.
+        rows.push((
+            movement.id.clone(),
+            json!({"kind":"category","deleted":true,"inventory_movement":movement}),
+        ));
+    }
     rows
 }
 
@@ -149,6 +158,15 @@ fn unpack(records: &[Record]) -> Response<Data> {
         let row = &record.payload;
         if row["rebuilt"] != 1 {
             return Err("النسخة السحابية تخص تنسيق الإصدار القديم.".into());
+        }
+        if let Some(value) = row.get("inventory_movement") {
+            let movement: inventory::Movement =
+                serde_json::from_value(value.clone()).map_err(failure)?;
+            if row["kind"] != "category" || row["deleted"] != true || movement.id != record.id {
+                return Err("سجل المخزون السحابي غير صالح.".into());
+            }
+            data.inventory.push(movement);
+            continue;
         }
         if row["deleted"] == true {
             continue;
@@ -195,6 +213,8 @@ fn unpack(records: &[Record]) -> Response<Data> {
             .items
             .push(field(row, "name")?.into());
     }
+    data.inventory
+        .sort_by(|left, right| left.order().cmp(&right.order()));
     Ok(data)
 }
 
@@ -496,6 +516,49 @@ mod credential {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inventory_round_trips_alongside_legacy_categories() {
+        let category = id();
+        let mut data = Data {
+            categories: vec![Category {
+                id: category.clone(),
+                name: "كريمات".into(),
+                items: vec!["كريم X".into()],
+            }],
+            ..Data::default()
+        };
+        inventory::initial(
+            &mut data,
+            &category,
+            "كريم X",
+            &json!({"quantity":12}),
+            Local::now(),
+        )
+        .unwrap();
+        let mut sync = Sync::default();
+        sync.update(&data);
+        let movement = sync
+            .records
+            .iter()
+            .find(|record| record.payload.get("inventory_movement").is_some())
+            .unwrap();
+        assert_eq!(movement.payload["kind"], "category");
+        assert_eq!(movement.payload["deleted"], true);
+        assert_eq!(unpack(&sync.records).unwrap().inventory.len(), 1);
+        let prior_version_records: Vec<_> = sync
+            .records
+            .iter()
+            .filter(|record| record.payload["deleted"] != true)
+            .cloned()
+            .collect();
+        let old_data = unpack(&prior_version_records).unwrap();
+        assert_eq!(old_data.categories[0].items, ["كريم X"]);
+        assert!(old_data.inventory.is_empty());
+        data.inventory.clear();
+        sync.update(&data);
+        assert!(unpack(&sync.records).unwrap().inventory.is_empty());
+    }
 
     #[test]
     fn tracks_edits_and_reconstructs_records_without_pin() {

@@ -6,7 +6,7 @@ const themeLabels = { system: "لون الجهاز", light: "فاتح", dark: "�
 const tabs = { book: "الحجوزات", staff: "حضور وانصراف الموظفين", manager: "الإدارة" };
 const countLabels = {
   booking: "الحجوزات", employee: "الموظفين", attendance: "الحضور", period: "فترات الشغل",
-  category: "الأنواع", item: "الأصناف", settings: "الإعدادات",
+  category: "الأنواع", item: "الأصناف", settings: "الإعدادات", inventory: "حركات المخزون",
 };
 
 const $ = (id) => document.getElementById(id);
@@ -341,6 +341,11 @@ function renderGate() {
 
 function clearManager() {
   state.token = null;
+  stock.version++;
+  stock.rows = [];
+  $("stock-totals").replaceChildren();
+  $("stock-history").replaceChildren();
+  if ($("stock-dialog").open) $("stock-dialog").close();
   $("cloud-password").value = "";
   if ($("cloud-login-dialog").open) $("cloud-login-dialog").close();
   state.managerRequest++;
@@ -418,7 +423,7 @@ function renderEmployees(people) {
   setHidden("removed-section", !removed.length);
 }
 
-function renderCategories(categories) {
+function renderCategories(categories, stock = []) {
   const sections = categories.map((category) => {
     const id = `item-${category.id}`;
     const input = node("input");
@@ -428,22 +433,149 @@ function renderCategories(categories) {
     input.required = true;
     const label = node("label", "", "اسم الصنف");
     label.htmlFor = id;
+    const quantity = node("input");
+    quantity.id = `quantity-${category.id}`;
+    quantity.type = "number";
+    quantity.inputMode = "numeric";
+    quantity.min = "0";
+    quantity.max = "1000000000";
+    quantity.step = "1";
+    quantity.placeholder = "0";
+    const quantityLabel = node("label", "", "الكمية عند البداية");
+    quantityLabel.htmlFor = quantity.id;
     const submit = node("button", "strong", "ضيف صنف");
     submit.type = "submit";
-    const form = node("form", "", label, node("div", "inline-form", input, submit));
+    const form = node("form", "stack", node("div", "fields",
+      node("div", "", label, input), node("div", "", quantityLabel, quantity)), submit);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
       busy(submit, async () => {
-        await request("add_item", { category: category.id, name: input.value });
+        await request("add_item", { category: category.id, name: input.value, quantity: Number(quantity.value || 0) });
         await refreshManager();
         $(id)?.focus();
       });
     });
+    const products = stock.filter((product) => product.category_id === category.id);
+    const cards = products.map((product) => node("article", "stock-card",
+      node("h4", "", product.name),
+      tags([`الكمية عند البداية · ${product.opening}`, `المتبقي · ${product.balance}`]),
+      node("div", "actions stock-actions",
+        button("بيع للمحل", "", () => openStock("inbound", product.id)),
+        button("بيع للزبون", "", () => openStock("sale", product.id)),
+        button("جرد دلوقتي", "", () => openStock("count", product.id)),
+        button("سجل الحركة", "", () => showStockHistory(product.id))
+      )));
     const count = category.items.length;
     const detail = count === 0 ? "لسه ما فيهوش أصناف" : count === 1 ? "صنف واحد" : count === 2 ? "صنفين" : `${count} أصناف`;
-    return node("section", "panel", node("h3", "", category.name), node("p", "detail", detail), tags(category.items), form);
+    return node("section", "panel", node("h3", "", category.name), node("p", "detail", detail), ...cards, form);
   });
   $("categories").replaceChildren(...(sections.length ? sections : [empty("لسه ما ضفتش أنواع. اكتب اسم النوع فوق وضيفه.")]));
+}
+
+const stock = { view: "personnel", version: 0, selected: "", products: [], rows: [], limit: 50, edit: null };
+const stockTitles = { inbound: "بيع للمحل", sale: "بيع للزبون", usage: "سجّل استخدام صنف", count: "جرد دلوقتي" };
+
+function fillStockDates() {
+  const today = new Date();
+  const from = new Date(today);
+  if ($("stock-period").value === "custom") return;
+  if ($("stock-period").value === "week") from.setDate(from.getDate() - 6);
+  if ($("stock-period").value === "month") from.setDate(1);
+  $("stock-from").value = dateKey(from);
+  $("stock-to").value = dateKey(today);
+}
+
+function stockFilters() {
+  return { from: $("stock-from").value, to: $("stock-to").value, item: $("stock-filter").value || null };
+}
+
+function renderStockRows() {
+  $("stock-history").replaceChildren(...stock.rows.slice(0, stock.limit).map((entry) => {
+    const sign = entry.quantity > 0 ? "+" : "";
+    const detail = [
+      `${entry.timestamp.slice(0, 10)} · ${entry.timestamp.slice(11, 19)}`,
+      entry.employee_name,
+      entry.actual === null ? null : `العد الفعلي ${entry.actual}`
+    ].filter(Boolean).join(" · ");
+    const card = node("article", "panel stock-entry", node("h4", "", `${entry.name} · ${entry.kind_label}`),
+      node("p", "muted", detail), tags([`الحركة ${sign}${entry.quantity}`, `الرصيد بعدها ${entry.balance}`]));
+    if (entry.reversible) card.append(button("صحّح الحركة", "", async () => {
+      if (!window.confirm("تسجيل حركة تصحيح عكس الحركة دي؟")) return;
+      await request("stock_record", { item: entry.item, kind: "reverse", original: entry.id });
+      await refreshStockReport();
+    }));
+    return card;
+  }));
+  if (!stock.rows.length) $("stock-history").append(empty("مفيش حركات في الفترة دي."));
+  setHidden("stock-more", stock.rows.length <= stock.limit);
+}
+
+async function refreshStockReport() {
+  const version = ++stock.version;
+  fieldError("stock-report-error", "");
+  const report = await request("stock_report", stockFilters());
+  if (version !== stock.version || stock.view !== "stock" || state.panel !== "report" || !state.token) return;
+  $("stock-totals").replaceChildren(...report.summaries.map(({ product, totals }) =>
+    node("article", "panel stock-entry", node("h4", "", `${product.category} · ${product.name}`), tags([
+      `رصيد البداية ${totals.opening}`, `بيع للمحل ${totals.inbound}`, `استخدام ${totals.usage}`,
+      `بيع للزبون ${totals.sale}`, `تسويات ${totals.adjustment}`, `المتبقي ${totals.balance}`
+    ]))));
+  if (!report.summaries.length) $("stock-totals").append(empty("مفيش أصناف لعرضها."));
+  stock.rows = report.movements;
+  stock.limit = 50;
+  renderStockRows();
+}
+
+async function selectReport(mode) {
+  stock.view = mode;
+  setHidden("personnel-report", mode !== "personnel");
+  setHidden("stock-report", mode !== "stock");
+  $("report-personnel").setAttribute("aria-pressed", String(mode === "personnel"));
+  $("report-stock").setAttribute("aria-pressed", String(mode === "stock"));
+  if (mode !== "stock") return refreshManager();
+  const catalog = await request("stock_catalog");
+  if (stock.view !== "stock" || !state.token || state.panel !== "report") return;
+  $("stock-filter").replaceChildren(new Option("كل الأصناف", ""), ...catalog.products.map((product) =>
+    new Option(`${product.category} · ${product.name}`, product.id)));
+  $("stock-filter").value = catalog.products.some((product) => product.id === stock.selected) ? stock.selected : "";
+  if (!$("stock-from").value) fillStockDates();
+  await refreshStockReport();
+}
+
+async function showStockHistory(item) {
+  stock.selected = item;
+  stock.view = "stock";
+  $("stock-period").value = "month";
+  fillStockDates();
+  await selectPanel("report");
+}
+
+function showStockBalance() {
+  const product = stock.products.find((entry) => entry.id === $("stock-item").value);
+  text("stock-balance", product ? `المتبقي المسجّل · ${product.balance}` : "");
+}
+
+async function openStock(kind, item = "") {
+  const catalog = await request("stock_catalog");
+  if (!catalog.products.length) throw "ضيف صنف وكمية من الإدارة الأول.";
+  if (kind === "usage" && !catalog.employees.length) throw "ضيف موظف من الإدارة الأول.";
+  stock.products = catalog.products;
+  stock.edit = kind;
+  text("stock-title", stockTitles[kind]);
+  text("stock-quantity-label", kind === "count" ? "العدد الفعلي اللي عدّيته" : "الكمية");
+  $("stock-item").replaceChildren(...catalog.products.map((product) =>
+    new Option(`${product.category} · ${product.name}`, product.id)));
+  if (item) $("stock-item").value = item;
+  $("stock-quantity").min = kind === "count" ? "0" : "1";
+  $("stock-quantity").value = kind === "count" ? "" : "1";
+  const employee = $("stock-employee");
+  employee.replaceChildren(new Option(kind === "usage" ? "اختار الموظف" : "اختياري", ""),
+    ...catalog.employees.map((person) => new Option(person.name, person.id)));
+  employee.required = kind === "usage";
+  setHidden("stock-employee-field", kind === "count");
+  fieldError("stock-error", "");
+  showStockBalance();
+  $("stock-dialog").showModal();
 }
 
 function renderReport(data) {
@@ -472,6 +604,7 @@ async function refreshManager() {
   const { panel } = state;
   let data;
   if (panel === "report") {
+    if (stock.view === "stock") return selectReport("stock");
     const year = state.month.getFullYear();
     const month = state.month.getMonth();
     text("month-label", `${months[month]} ${year}`);
@@ -483,7 +616,7 @@ async function refreshManager() {
   }
   if (version !== state.managerRequest) return;
   if (panel === "employees") renderEmployees(data.people);
-  if (panel === "categories") renderCategories(data.categories);
+  if (panel === "categories") renderCategories(data.categories, data.stock);
   if (panel === "report") renderReport(data);
   if (panel === "backup") renderBackup(data);
 }
@@ -634,6 +767,32 @@ bindButton("theme", async () => {
   await request("theme", { theme });
   applyTheme(theme);
 });
+bindButton("stock-use", () => openStock("usage"));
+bindButton("stock-cancel", () => $("stock-dialog").close());
+$("stock-item").addEventListener("change", showStockBalance);
+bindForm("stock-form", async () => {
+  const kind = stock.edit;
+  await request(kind === "usage" ? "stock_use" : "stock_record", {
+    kind, item: $("stock-item").value, quantity: Number($("stock-quantity").value),
+    employee: $("stock-employee").value || null
+  });
+  $("stock-dialog").close();
+  await refreshManager();
+  showMessage(kind === "count" ? "الجرد اتسجّل." : "حركة الصنف اتسجّلت.");
+}, (error) => fieldError("stock-error", errorText(error)));
+bindButton("report-personnel", () => selectReport("personnel"));
+bindButton("report-stock", () => selectReport("stock"));
+$("stock-period").addEventListener("change", fillStockDates);
+for (const id of ["stock-from", "stock-to"]) {
+  $(id).addEventListener("change", () => { $("stock-period").value = "custom"; });
+}
+$("stock-filter").addEventListener("change", () => { stock.selected = $("stock-filter").value; });
+bindForm("stock-report-form", refreshStockReport, (error) => fieldError("stock-report-error", errorText(error)));
+bindButton("stock-excel", async () => {
+  fieldError("stock-report-error", "");
+  if (await request("stock_excel", stockFilters())) showMessage("ملف Excel اتحفظ.");
+}, (error) => fieldError("stock-report-error", errorText(error)));
+bindButton("stock-more", () => { stock.limit += 50; renderStockRows(); });
 bindButton("prev-day", () => moveDay(-1));
 bindButton("next-day", () => moveDay(1));
 bindButton("prev-month", () => moveMonth(-1));

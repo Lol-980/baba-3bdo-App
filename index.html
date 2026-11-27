@@ -52,6 +52,7 @@
         <button id="next-day" type="button">اليوم الجاي</button>
       </div>
       <div id="stats" class="stats"></div>
+      <button id="stock-use" class="section-gap" type="button">سجّل استخدام صنف</button>
       <div id="chips" class="chips" aria-label="تصفية بالحلّاق"></div>
       <p id="summary" class="summary"></p>
       <div class="columns">
@@ -114,12 +115,41 @@
         </section>
 
         <section id="panel-report" aria-label="التقرير" hidden="">
+          <nav class="tabs stock-tabs" aria-label="نوع التقرير">
+            <button id="report-personnel" type="button" aria-pressed="true">الحضور</button>
+            <button id="report-stock" type="button" aria-pressed="false">جرد الأصناف</button>
+          </nav>
+          <div id="personnel-report">
           <div class="date-nav">
             <button id="prev-month" type="button">الشهر اللي فات</button>
             <strong id="month-label"></strong>
             <button id="next-month" type="button">الشهر الجاي</button>
           </div>
           <div class="list" id="report"></div>
+          </div>
+          <section id="stock-report" hidden>
+            <form id="stock-report-form" class="panel">
+              <h2>جرد الأصناف</h2>
+              <div class="fields">
+                <div><label for="stock-period">الفترة</label><select id="stock-period">
+                  <option value="today">اليوم</option><option value="week">آخر 7 أيام</option>
+                  <option value="month" selected>الشهر الحالي</option><option value="custom">من تاريخ لتاريخ</option>
+                </select></div>
+                <div><label for="stock-filter">الصنف</label><select id="stock-filter"><option value="">كل الأصناف</option></select></div>
+                <div><label for="stock-from">من</label><input id="stock-from" type="date" required></div>
+                <div><label for="stock-to">إلى</label><input id="stock-to" type="date" required></div>
+              </div>
+              <div class="actions section-gap">
+                <button class="primary" type="submit">اعرض الجرد</button>
+                <button id="stock-excel" type="button">نزّل Excel</button>
+              </div>
+              <p id="stock-report-error" class="field-error" role="status" hidden></p>
+            </form>
+            <div class="list section-gap" id="stock-totals"></div>
+            <h3 class="section-gap">سجل الحركات</h3>
+            <div class="list" id="stock-history"></div>
+            <button id="stock-more" class="section-gap" type="button" hidden>اعرض حركات أكتر</button>
+          </section>
         </section>
 
         <section id="panel-categories" aria-label="الأصناف" hidden="">
@@ -206,6 +236,24 @@
       <div class="actions section-gap">
         <button id="save-booking" type="submit" class="primary">احفظ</button>
         <button id="cancel-booking" type="button">إلغاء</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="stock-dialog" aria-labelledby="stock-title">
+    <form id="stock-form" class="modal">
+      <h2 id="stock-title">حركة صنف</h2>
+      <label for="stock-item">الصنف</label>
+      <select id="stock-item" required></select>
+      <p id="stock-balance" class="muted" role="status"></p>
+      <div class="fields">
+        <div><label for="stock-quantity" id="stock-quantity-label">الكمية</label><input id="stock-quantity" type="number" inputmode="numeric" required min="1" max="1000000000" step="1"></div>
+        <div id="stock-employee-field"><label for="stock-employee">الموظف</label><select id="stock-employee"></select></div>
+      </div>
+      <p id="stock-error" class="field-error" role="status" hidden></p>
+      <div class="actions section-gap">
+        <button id="stock-save" type="submit" class="primary">سجّل الحركة</button>
+        <button id="stock-cancel" type="button">إلغاء</button>
       </div>
     </form>
   </dialog>

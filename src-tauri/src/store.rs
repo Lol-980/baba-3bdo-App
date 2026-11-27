@@ -1,5 +1,7 @@
 #[path = "store/cloud.rs"]
 mod cloud;
+#[path = "store/inventory.rs"]
+mod inventory;
 #[path = "store/legacy.rs"]
 mod legacy;
 use argon2::{
@@ -25,6 +27,8 @@ struct Data {
     bookings: Vec<Booking>,
     shifts: Vec<Shift>,
     categories: Vec<Category>,
+    #[serde(default)]
+    inventory: Vec<inventory::Movement>,
     theme: Option<String>,
 }
 
@@ -123,6 +127,7 @@ fn count(data: &Data) -> usize {
         + data.bookings.len()
         + data.shifts.len()
         + data.categories.len()
+        + data.inventory.len()
         + data.categories.iter().map(|c| c.items.len()).sum::<usize>()
 }
 
@@ -210,7 +215,14 @@ impl Store {
         }
         if !matches!(
             action,
-            "view" | "theme" | "book" | "booking_action" | "shift" | "call"
+            "view"
+                | "theme"
+                | "book"
+                | "booking_action"
+                | "shift"
+                | "call"
+                | "stock_catalog"
+                | "stock_use"
         ) && (token.is_none() || token != self.token.as_deref())
         {
             return Err("ادخل الرقم السري للإدارة الأول.".into());
@@ -371,7 +383,29 @@ impl Store {
                     _ => return Err("راجع نوع تسجيل الحضور.".into()),
                 }
             }
-            "manager" => return Ok(json!({"people":data.people,"categories":data.categories})),
+            "manager" => {
+                return Ok(
+                    json!({"people":data.people,"categories":data.categories,"stock":inventory::catalog(&data)["products"]}),
+                )
+            }
+            "stock_catalog" => return Ok(inventory::catalog(&data)),
+            "stock_use" | "stock_record" => {
+                inventory::record(&mut data, &request, action == "stock_use", now)?
+            }
+            "stock_report" => {
+                return serde_json::to_value(inventory::report(&data, &request)?).map_err(failure)
+            }
+            "stock_excel" => {
+                use std::io::Write;
+                let report = inventory::report(&data, &request)?;
+                let workbook = inventory::excel(&report)?;
+                let Some(mut file) = self.pick_file(Some(("baba-3bdo-stock.xlsx", "xlsx")))? else {
+                    return Ok(Value::Null);
+                };
+                file.write_all(&workbook).map_err(failure)?;
+                file.sync_all().map_err(failure)?;
+                return Ok(json!(true));
+            }
             "add_employee" => {
                 let name = name(&request)?;
                 if data.people.iter().any(|p| p.name == name) {
@@ -445,7 +479,8 @@ impl Store {
                 if category.items.contains(&item) {
                     return Err("الصنف ده موجود.".into());
                 }
-                category.items.push(item);
+                category.items.push(item.clone());
+                inventory::initial(&mut data, category_id, &item, &request, now)?;
             }
             "report" => return report(&data, &request, &today),
             "backup_status" => {
@@ -455,12 +490,13 @@ impl Store {
                     "local":{"pending":sync.pending(),"last_export":sync.last_export,"last_result":last_result,"counts":{
                         "booking":data.bookings.len(),"employee":data.people.len(),"attendance":data.shifts.len(),
                         "period":data.people.iter().map(|p| p.periods.len()).sum::<usize>(),"category":data.categories.len(),
-                        "item":data.categories.iter().map(|c| c.items.len()).sum::<usize>(),"settings":usize::from(data.theme.is_some())
+                        "item":data.categories.iter().map(|c| c.items.len()).sum::<usize>(),"settings":usize::from(data.theme.is_some()),"inventory":data.inventory.len()
                     }},"progress":{"active":self.cloud_busy,"total":self.progress.0,"staged":self.progress.1},"recovery_mode":false,"cloud_configured":cloud::configured()
                 }));
             }
             "local_create" => {
-                let Some(mut file) = self.backup_file(true)? else {
+                let Some(mut file) = self.pick_file(Some(("baba-3bdo-backup.json", "json")))?
+                else {
                     return Ok(Value::Null);
                 };
                 let backup = Backup {
@@ -474,7 +510,7 @@ impl Store {
             }
             "local_preview" => {
                 self.preview = None;
-                let Some(file) = self.backup_file(false)? else {
+                let Some(file) = self.pick_file(None)? else {
                     return Ok(Value::Null);
                 };
                 let backup: Backup =
@@ -526,7 +562,7 @@ impl Store {
                 return Ok(Value::Null);
             }
             "legacy_import" => {
-                let Some(file) = self.backup_file(false)? else {
+                let Some(file) = self.pick_file(None)? else {
                     return Ok(Value::Null);
                 };
                 let value: Value = serde_json::from_slice(&read_backup(file)?).map_err(failure)?;
@@ -540,17 +576,20 @@ impl Store {
         Ok(Value::Null)
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    fn backup_file(&self, save: bool) -> Response<Option<std::fs::File>> {
+    fn pick_file(&self, output: Option<(&str, &str)>) -> Response<Option<std::fs::File>> {
         use tauri_plugin_dialog::DialogExt;
         use tauri_plugin_fs::{FsExt, OpenOptions};
-        let picker = self.app.dialog().file().add_filter("BABA 3BDO", &["json"]);
-        let path = if save {
-            picker
-                .set_file_name("baba-3bdo-backup.json")
-                .blocking_save_file()
-        } else {
-            picker.blocking_pick_file()
+        let picker = self.app.dialog().file();
+        let path = match output {
+            Some((filename, extension)) => picker
+                .add_filter("BABA 3BDO", &[extension])
+                .set_file_name(filename)
+                .blocking_save_file(),
+            None => picker
+                .add_filter("BABA 3BDO", &["json"])
+                .blocking_pick_file(),
         };
+        let save = output.is_some();
         let mut options = OpenOptions::new();
         options.read(!save).write(save).truncate(save);
         path.map(|path| self.app.fs().open(path, options).map_err(failure))
@@ -558,7 +597,7 @@ impl Store {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn backup_file(&self, _save: bool) -> Response<Option<std::fs::File>> {
+    fn pick_file(&self, _output: Option<(&str, &str)>) -> Response<Option<std::fs::File>> {
         Err("اختيار الملفات متاح على نسخة الموبايل.".into())
     }
 
@@ -663,7 +702,7 @@ fn validate_backup(backup: &Backup) -> Response<()> {
                 && valid_name(&c.name)
                 && c.items.iter().all(|item| valid_name(item))
         });
-    if valid {
+    if valid && inventory::validate(data) {
         Ok(())
     } else {
         Err("ملف النسخة مش متوافق أو فيه بيانات غير صحيحة.".into())

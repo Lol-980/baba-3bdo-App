@@ -239,3 +239,12 @@ input, select { font-size: 16px; }
   .date-nav { gap: 3px; }
   .date-nav button { min-width: 0; }
 }
+
+.stock-tabs { margin-block-end: 12px; }
+.stock-card { padding-block: 10px; border-block-start: 1px solid var(--line); }
+.stock-card h4, .stock-entry h4 { margin-block: 0 5px; }
+.stock-actions { margin-block-start: 6px; }
+.stock-entry p { margin-block: 4px 8px; }
+#stock-balance { margin-block: 7px 10px; }
+#stock-form input, #stock-form select, #stock-report-form input, #stock-report-form select { min-width: 0; }
+#stock-use { margin-block-end: 12px; }
