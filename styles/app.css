@@ -260,3 +260,9 @@ input, select { font-size: 16px; }
 #stock-form label, #service-form label, #stock-price-form label, #pin-change-form label, #checkout-form label:not(.checkout-choice) {
   display: block; margin-block: 9px 4px;
 }
+
+.attendance-row { border-block-start: 1px solid var(--line); padding-block: .75rem; }
+.attendance-row button { margin-block-start: .5rem; }
+details > summary { cursor: pointer; font-weight: 700; }
+#employee-dialog .modal { padding-block-end: 1rem; }
+#closing-output details .panel { padding: .65rem; }

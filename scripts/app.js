@@ -4,10 +4,6 @@ const days = ["الأحد", "الاتنين", "التلات", "الأربع", "�
 const months = ["يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو", "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"];
 const themeLabels = { system: "لون الجهاز", light: "فاتح", dark: "غامق" };
 const tabs = { book: "الحجوزات", staff: "حضور وانصراف الموظفين", manager: "الإدارة" };
-const countLabels = {
-  booking: "الحجوزات", employee: "الموظفين", attendance: "الحضور", period: "فترات الشغل",
-  category: "الأنواع", item: "الأصناف", settings: "الإعدادات", inventory: "حركات المخزون", invoice: "الفواتير", service: "الخدمات",
-};
 
 const $ = (id) => document.getElementById(id);
 
@@ -23,6 +19,7 @@ function localDate(key) {
 const start = new Date();
 const state = {
   tab: "book", panel: "employees", date: dateKey(start), today: dateKey(start),
+  viewer: false,
   month: new Date(start.getFullYear(), start.getMonth(), 1), filter: null,
   token: null, hasPin: false, theme: "system", view: null, dayRequest: 0, managerRequest: 0,
   bookingDate: null, removeRequest: null, backupBusy: false,
@@ -133,16 +130,9 @@ function nameBlock(name, detail) { return node("div", "card-copy", node("div", "
 function empty(message) { return node("p", "empty", message); }
 function tags(labels) { return node("div", "tags", ...labels.map((label) => node("span", "", label))); }
 
-function endEntry(person, total) {
-  const tally = node("div", "tally");
-  tally.setAttribute("aria-hidden", "true");
-  for (let remaining = total; remaining > 0; remaining -= 5) {
-    const group = node("span", remaining >= 5 ? "tally-group five" : "tally-group");
-    for (let i = 0; i < Math.min(remaining, 4); i++) group.append(node("i"));
-    tally.append(group);
-  }
+function endEntry(person, done, remaining) {
   return node("article", "card", avatar(person.name),
-    nameBlock(person.name, total ? `حلق ${customers(total)}` : "لسه ما حلقش حد"), tally);
+    nameBlock(person.name, `خلّص ${done} · فاضل ${remaining}`));
 }
 
 function bookingCard(booking, barber, next, queueNumber) {
@@ -181,7 +171,12 @@ function bookingCard(booking, barber, next, queueNumber) {
     if (booking.slot !== null && booking.arrived) actions.append(node("span", "badge", "حضر"));
     actions.append(waiting ? button("سجّل حضور", "", change("arrive")) : button("خلّص وفاتورة", "strong", () => openCheckout(booking, barber)));
   }
-  card.append(copy, actions);
+  if (!state.viewer && !state.view?.invoices?.[booking.id]) actions.append(button("حذف الحجز", "", async () => {
+    if (!window.confirm(`تحذف حجز ${booking.name} نهائيًا؟ الحجز هيخرج من العدّاد.`)) return;
+    await request("booking_delete", { id: booking.id });
+    await refreshDay();
+  }));
+  card.append(copy, state.viewer ? node("span", "badge", done ? "خلّص" : "لسه") : actions);
   return card;
 }
 
@@ -236,7 +231,7 @@ function renderBookings() {
   text("queue-count", String(queue.length));
   text("appt-count", String(appointments.length));
   setHidden("end", !barbers.length);
-  $("tally").replaceChildren(...barbers.map((p) => endEntry(p, finished.get(p.id) || 0)));
+  $("tally").replaceChildren(...barbers.map((p) => endEntry(p, finished.get(p.id) || 0, (counts.get(p.id) || 0) - (finished.get(p.id) || 0))));
 }
 
 function renderStaff() {
@@ -254,7 +249,7 @@ function renderStaff() {
         await request("shift", { employee: id, change: shift ? "check_out" : "check_in" });
         await refreshDay();
       });
-    return node("article", "card", avatar(name), nameBlock(name, detail), control);
+    return node("article", "card", avatar(name), nameBlock(name, detail), ...(state.viewer ? [] : [control]));
   }) : [empty("لسه ما فيش موظفين. ادخل «الإدارة» وضيف أول موظف.")]));
 }
 
@@ -270,10 +265,12 @@ async function refreshDay() {
   const data = await request("view", { day: state.date });
   if (version !== state.dayRequest) return;
   state.view = data;
+  state.viewer = Boolean(data.viewer);
+  applyDeviceLayout();
   state.hasPin = data.has_pin;
   applyTheme(data.theme);
   if (state.tab === "staff") renderStaff();
-  if (state.tab === "book") renderBookings();
+  if (state.tab === "book") { renderBookings(); await renderRecentStock(); }
   if (state.tab === "manager") renderGate();
 }
 
@@ -349,7 +346,7 @@ function clearManager() {
   billingState.closingRequest++;
   billingState.prices.clear();
   for (const id of ["profit-output", "closing-output", "services"]) $(id).replaceChildren();
-  for (const id of ["service-dialog", "stock-price-dialog", "pin-dialog"]) {
+  for (const id of ["service-dialog", "stock-price-dialog", "pin-dialog", "employee-dialog", "attendance-dialog", "tablet-dialog"]) {
     if ($(id).open) $(id).close();
   }
   stock.version++;
@@ -363,7 +360,7 @@ function clearManager() {
   state.removeRequest = null;
   state.preview = null;
   $("pin").value = "";
-  for (const id of ["employees", "removed", "report", "categories", "backup-status", "record-counts"]) $(id).replaceChildren();
+  for (const id of ["employees", "removed", "report", "categories"]) $(id).replaceChildren();
   if ($("restore-dialog").open) $("restore-dialog").close();
   renderGate();
 }
@@ -384,8 +381,7 @@ async function navigate(tab) {
     document.querySelector(`[data-tab="${name}"]`).setAttribute("aria-pressed", String(name === tab));
   }
   text("page-title", tabs[tab]);
-  setHidden("book-header", tab !== "book");
-  setHidden("fab", tab !== "book");
+  applyDeviceLayout();
   showMessage();
   if (tab === "manager") {
     renderGate();
@@ -403,9 +399,9 @@ function cancelRemoval() {
   intent.control.classList.remove("primary");
 }
 
-function personCard(person, totals = [0, 0]) {
+function personCard(person, totals = [0, 0], terms = {}) {
   const role = person.barber ? "حلّاق" : "موظف";
-  const detail = person.active ? role + " · ميعاد الشغل " + timeLabel(person.start_min) : "اتشال";
+  const detail = person.active ? role + " · ميعاد الشغل " + timeLabel(terms.start ?? person.start_min) : "اتشال";
   const control = button(person.active ? "شيل" : "رجّعه", "", async () => {
     if (person.active && state.removeRequest?.control !== control) {
       cancelRemoval();
@@ -421,24 +417,22 @@ function personCard(person, totals = [0, 0]) {
     if (state.filter === person.id) state.filter = null;
     await refreshManager();
   });
-  const actions = node("div", "actions", control);
-  if (person.barber) actions.append(button(`حجوزات الشهر · ${totals[1]} خلّصوا من ${totals[0]}`, "", async () => {
-    const now = new Date();
-    state.month = new Date(now.getFullYear(), now.getMonth(), 1);
-    billingState.reportFocus = person.id;
-    stock.view = "personnel";
-    await selectPanel("report");
-  }));
-  return node("article", "card", avatar(person.name), nameBlock(person.name, detail), actions);
+  const actions = node("div", "actions", button("التفاصيل", "", () => openEmployee(person, terms)));
+  if (!state.viewer) {
+    actions.append(control);
+    if (!person.active) actions.append(button("حذف نهائي", "", () => removeRecord("employee", person)));
+  }
+  const progress = person.barber ? (terms.target ? ` · حلق ${totals[1]} من ${terms.target} زبون` : ` · حلق ${totals[1]} الشهر ده`) : "";
+  return node("article", "card", avatar(person.name), nameBlock(person.name, detail + progress), actions);
 }
 
-function renderEmployees(people, counts = {}) {
+function renderEmployees(people, counts = {}, terms = {}) {
   const active = people.filter((p) => p.active);
   const removed = people.filter((p) => !p.active);
   cancelRemoval();
-  $("employees").replaceChildren(...(active.length ? active.map((person) => personCard(person, counts[person.id]))
+  $("employees").replaceChildren(...(active.length ? active.map((person) => personCard(person, counts[person.id], terms[person.id]))
     : [empty("لسه ما ضفتش موظفين. اكتب الاسم تحت وضيف أول موظف.")]));
-  $("removed").replaceChildren(...removed.map((person) => personCard(person, counts[person.id])));
+  $("removed").replaceChildren(...removed.map((person) => personCard(person, counts[person.id], terms[person.id])));
   setHidden("removed-section", !removed.length);
 }
 
@@ -490,29 +484,32 @@ function renderCategories(categories, stock = []) {
     const products = stock.filter((product) => product.category_id === category.id);
     const cards = products.map((product) => node("article", "stock-card",
       node("h4", "", product.name),
-      tags([`الكمية عند البداية · ${product.opening}`, `المتبقي · ${product.balance}`]),
+      tags([`كمية البداية ${product.opening}`, `المتبقي ${product.balance}`, `شراء الوحدة ${money(billingState.prices.get(product.id)?.purchase)}`,
+        ...(product.retail == null ? [] : [`بيع مقترح ${money(product.retail)}`])]),
       node("div", "actions stock-actions",
         button("الأسعار", "", () => openStockPrice(product)),
-        button("بيع للمحل", "", () => openStock("inbound", product.id)),
+        button("ضيف كمية", "", () => openStock("inbound", product.id)),
         button("بيع للزبون", "", () => openStock("sale", product.id)),
         button("جرد دلوقتي", "", () => openStock("count", product.id)),
-        button("سجل الحركة", "", () => showStockHistory(product.id))
+        button("سجل الحركة", "", () => showStockHistory(product.id)),
+        button("حذف الصنف", "", () => removeRecord("item", product))
       )));
     const count = category.items.length;
     const detail = count === 0 ? "لسه ما فيهوش أصناف" : count === 1 ? "صنف واحد" : count === 2 ? "صنفين" : `${count} أصناف`;
-    return node("section", "panel", node("h3", "", category.name), node("p", "detail", detail), ...cards, form);
+    return node("section", "panel", node("h3", "", category.name), node("p", "detail", detail), ...cards, form,
+      ...(products.length ? [] : [button("حذف النوع", "section-gap", () => removeRecord("category", category))]));
   });
   $("categories").replaceChildren(...(sections.length ? sections : [empty("لسه ما ضفتش أنواع. اكتب اسم النوع فوق وضيفه.")]));
 }
 
-const stock = { view: "personnel", version: 0, selected: "", products: [], rows: [], limit: 50, edit: null };
-const stockTitles = { inbound: "بيع للمحل", sale: "بيع للزبون", usage: "سجّل استخدام صنف", count: "جرد دلوقتي" };
+const stock = { view: "stock", version: 0, selected: "", products: [], rows: [], limit: 50, edit: null };
+const stockTitles = { inbound: "ضيف كمية", sale: "بيع للزبون", usage: "سجّل استخدام صنف", count: "جرد دلوقتي" };
 
 function fillStockDates() {
   const today = new Date();
   const from = new Date(today);
   if ($("stock-period").value === "custom") return;
-  if ($("stock-period").value === "week") from.setDate(from.getDate() - 6);
+  if ($("stock-period").value === "week") from.setDate(from.getDate() - (from.getDay() + 1) % 7);
   if ($("stock-period").value === "month") from.setDate(1);
   $("stock-from").value = dateKey(from);
   $("stock-to").value = dateKey(today);
@@ -527,13 +524,13 @@ function renderStockRows() {
     const sign = entry.quantity > 0 ? "+" : "";
     const detail = [
       `${entry.timestamp.slice(0, 10)} · ${entry.timestamp.slice(11, 19)}`,
-      entry.employee_name,
+      entry.employee_name, entry.reason,
       entry.actual === null ? null : `العد الفعلي ${entry.actual}`
     ].filter(Boolean).join(" · ");
     const card = node("article", "panel stock-entry", node("h4", "", `${entry.name} · ${entry.kind_label}`),
       node("p", "muted", detail), tags([`الحركة ${sign}${entry.quantity}`, `الرصيد بعدها ${entry.balance}`]));
-    if (entry.reversible) card.append(button("صحّح الحركة", "", async () => {
-      if (!window.confirm("تسجيل حركة تصحيح عكس الحركة دي؟")) return;
+    if (entry.reversible && !state.viewer) card.append(button(stockUndoLabel(entry.kind), "", async () => {
+      if (!window.confirm("تأكيد التراجع؟ رصيد الصنف والحسابات هيتحدّثوا.")) return;
       await request("stock_record", { item: entry.item, kind: "reverse", original: entry.id });
       await refreshStockReport();
     }));
@@ -550,8 +547,8 @@ async function refreshStockReport() {
   if (version !== stock.version || stock.view !== "stock" || state.panel !== "report" || !state.token) return;
   $("stock-totals").replaceChildren(...report.summaries.map(({ product, totals }) =>
     node("article", "panel stock-entry", node("h4", "", `${product.category} · ${product.name}`), tags([
-      `رصيد البداية ${totals.opening}`, `بيع للمحل ${totals.inbound}`, `استخدام ${totals.usage}`,
-      `بيع للزبون ${totals.sale}`, `تسويات ${totals.adjustment}`, `المتبقي ${totals.balance}`
+      `رصيد أول الفترة ${totals.opening}`, `ضفنا ${totals.inbound}`, `استخدمنا ${totals.usage}`,
+      `بعنا ${totals.sale}`, `فرق الجرد ${totals.adjustment}`, `رصيد آخر الفترة ${totals.balance}`
     ]))));
   if (!report.summaries.length) $("stock-totals").append(empty("مفيش أصناف لعرضها."));
   stock.rows = report.movements;
@@ -561,14 +558,11 @@ async function refreshStockReport() {
 
 async function selectReport(mode) {
   stock.view = mode;
-  setHidden("personnel-report", mode !== "personnel");
   setHidden("stock-report", mode !== "stock");
   setHidden("profit-report", mode !== "profit");
-  $("report-personnel").setAttribute("aria-pressed", String(mode === "personnel"));
   $("report-stock").setAttribute("aria-pressed", String(mode === "stock"));
   $("report-profit").setAttribute("aria-pressed", String(mode === "profit"));
   if (mode === "profit") return renderProfit();
-  if (mode === "personnel") return refreshManager();
   const catalog = await request("stock_catalog");
   if (stock.view !== "stock" || !state.token || state.panel !== "report") return;
   $("stock-filter").replaceChildren(new Option("كل الأصناف", ""), ...catalog.products.map((product) =>
@@ -584,6 +578,7 @@ async function showStockHistory(item) {
   $("stock-period").value = "month";
   fillStockDates();
   await selectPanel("report");
+  $("stock-movements").open = true;
 }
 
 function showStockBalance() {
@@ -598,11 +593,12 @@ function showStockBalance() {
 async function openStock(kind, item = "") {
   const catalog = await request("stock_catalog");
   if (!catalog.products.length) throw "ضيف صنف وكمية من الإدارة الأول.";
-  if (kind === "usage" && !catalog.employees.length) throw "ضيف موظف من الإدارة الأول.";
   stock.products = catalog.products;
   stock.edit = kind;
   setHidden("stock-reason-field", kind !== "usage");
   setHidden("stock-purchase-field", kind !== "inbound");
+  setHidden("stock-count-field", kind !== "count");
+  $("stock-count-reason").value = "";
   $("stock-reason").value = "usage";
   $("stock-buyer").value = "";
   text("stock-title", kind === "usage" ? "سجّل استخدام أو بيع صنف" : stockTitles[kind]);
@@ -613,9 +609,9 @@ async function openStock(kind, item = "") {
   $("stock-quantity").min = kind === "count" ? "0" : "1";
   $("stock-quantity").value = kind === "count" ? "" : "1";
   const employee = $("stock-employee");
-  employee.replaceChildren(new Option(kind === "usage" ? "اختار الموظف" : "اختياري", ""),
+  employee.replaceChildren(new Option("اختياري", ""),
     ...catalog.employees.map((person) => new Option(person.name, person.id)));
-  employee.required = kind === "usage";
+  employee.required = false;
   setHidden("stock-employee-field", kind === "count");
   fieldError("stock-error", "");
   showStockBalance();
@@ -624,16 +620,19 @@ async function openStock(kind, item = "") {
 
 function renderReport(data) {
   const cards = data.people.map((person) => {
-    const worked = `${Math.floor(person.worked / 60)} ساعة${person.worked % 60 ? ` و${person.worked % 60} دقيقة` : ""}`;
+    const worked = duration(person.worked);
     const summary = node("summary", "", avatar(person.name), node("div", "card-copy", node("div", "name", person.name),
-      tags([`حضر ${person.present} يوم`, `غاب ${person.absent} يوم`, `التأخير: ${person.late ? duration(person.late) : "مفيش"}`, `ساعات الشغل: ${worked}`])));
-    const rows = person.days.map(({date, shift, late}) => {
+      tags([`حضر ${person.present} يوم`, `غاب ${person.absent} يوم`, `التأخير: ${person.late ? duration(person.late) : "مفيش"}`, `ساعات الشغل: ${worked}`, `أوفرتايم: ${duration(person.overtime || 0)}`])));
+    const rows = person.days.map(({date, shift, late, overtime, review}) => {
       const datePart = dateLabel(date);
       const info = shift
         ? `من ${storedTime(shift.in_at)} ${shift.out_at ? `إلى ${storedTime(shift.out_at)}${shift.out_at.slice(0, 10) !== date ? ` · ${dateLabel(shift.out_at.slice(0, 10))}` : ""}` : shift.archived ? "والانصراف مش متسجّل" : "ولسه ما انصرفش"}`
         : "غاب اليوم كله";
       const latePart = !shift ? "غياب" : late ? `اتأخر ${duration(late)}` : "في الميعاد";
-      return node("div", "report-row", node("span", "", datePart), node("span", "", info), node("span", !shift || late ? "late" : "", latePart));
+      const status = [latePart, overtime ? `أوفرتايم ${duration(overtime)}` : null,
+        review?.approved ? "معتمد" : null, review?.excuse ? `عذر: ${review.excuse}` : (!shift || late ? "مفيش عذر متسجّل" : null)].filter(Boolean);
+      return node("div", "attendance-row", node("strong", "", datePart), node("p", "muted", info),
+        tags(status), ...(state.viewer ? [] : [button("راجع اليوم", "", () => openAttendance(date, review))]));
     });
     const card = node("details", "panel report-card", summary, ...(rows.length ? rows : [empty("مفيش حضور متسجّل في الشهر ده.")]));
     if (person.barber) {
@@ -642,12 +641,14 @@ function renderReport(data) {
       details.append(...bookings.map((booking) => {
         const date = `${dateLabel(booking.day)} · ${booking.slot === null ? (booking.done === null ? "بالدور" : timeLabel(booking.done)) : timeLabel(booking.slot)}`;
         const line = node("div", "invoice-line", node("span", "", `${booking.name} · ${date}`));
-        if (booking.invoice) line.append(button("الفاتورة", "", () => showInvoice(booking.invoice)));
+        if (booking.invoice) line.append(button("الفاتورة", "", () => showInvoice(booking.invoice)),
+          ...(state.viewer ? [] : [button("حذف الحجز", "", () => removeRecord("booking", booking))]));
+        else if (booking.id && !state.viewer) line.append(button("حذف الحجز", "", () => removeRecord("booking", booking)));
         else line.append(node("strong", "", booking.done === null ? "لسه" : "خلّص"));
         return line;
       }));
       if (!bookings.length) details.append(empty("مفيش حجوزات للشهر ده."));
-      details.open = billingState.reportFocus === person.id;
+      details.open = false;
       card.append(details);
     }
     card.dataset.employee = person.id || "";
@@ -663,38 +664,27 @@ async function refreshManager() {
   const { panel } = state;
   let data;
   if (panel === "report") {
-    if (stock.view === "stock" || stock.view === "profit") return selectReport(stock.view);
-    const year = state.month.getFullYear();
-    const month = state.month.getMonth();
-    text("month-label", `${months[month]} ${year}`);
-    data = await request("report", { year, month: month + 1 });
+    return selectReport(stock.view);
   } else if (panel === "closing") {
     return renderClosing();
   } else if (panel === "backup") {
-    data = await request("backup_status");
+    return refreshMobileSettings();
   } else {
     data = await request("manager");
   }
   if (version !== state.managerRequest || state.panel !== panel) return;
-  if (panel === "employees") renderEmployees(data.people, data.barber_totals);
+  if (panel === "employees") renderEmployees(data.people, data.barber_totals, data.employee_terms);
   if (panel === "services") renderServices(data.services);
   if (panel === "categories") {
     billingState.prices = new Map((data.prices || []).map((price) => [price.item, price]));
     renderCategories(data.categories, data.stock);
   }
-  if (panel === "report") {
-    renderReport(data);
-    if (billingState.reportFocus) {
-      [...$("report").children].find((card) => card.dataset.employee === billingState.reportFocus)?.scrollIntoView({ block: "start" });
-      billingState.reportFocus = null;
-    }
-  }
-  if (panel === "backup") renderBackup(data);
 }
 
 async function selectPanel(panel) {
   if (!state.token) return;
   state.panel = panel;
+  if (panel === "report") stock.view = "stock";
   for (const control of document.querySelectorAll("[data-panel]")) {
     const active = panel === control.dataset.panel;
     control.setAttribute("aria-pressed", String(active));
@@ -707,31 +697,7 @@ async function selectPanel(panel) {
 
 async function moveMonth(amount) {
   state.month = new Date(state.month.getFullYear(), state.month.getMonth() + amount, 1);
-  await refreshManager();
-}
-
-function renderBackup({ local, progress, recovery_mode: recovery, cloud_configured: linked }) {
-  text("cloud-login-open", linked ? "غيّر حساب النسخ" : "تسجيل دخول لحساب النسخ");
-  setHidden("cloud-disconnect", !linked);
-  const statuses = [
-    ["قاعدة البيانات المحلية", recovery ? "شغّالة في وضع الاسترجاع. الملف القديم محفوظ على الجهاز." : "شغّالة"],
-    ["الاتصال بقاعدة البيانات", linked ? "الجهاز جاهز للنسخ" : "سجّل دخول لحساب النسخ"],
-    ["تغييرات مستنية النسخ", String(local.pending)],
-    ["آخر حفظ ناجح", savedDate(local.last_export)],
-    ["آخر نتيجة", local.last_result || "لسه مفيش"],
-  ];
-  $("backup-status").replaceChildren(...statuses.flatMap(([key, value]) => [node("dt", "", key), node("dd", "", value)]));
-  $("record-counts").replaceChildren(...Object.entries(countLabels).map(([key,label]) => node("span", "", `${label} · ${local.counts[key] || 0}`)));
-  setHidden("backup-progress", !progress.active);
-  if (progress.total > 0) {
-    $("progress-bar").max = progress.total;
-    $("progress-bar").value = progress.staged;
-    text("progress-text", progress.staged < progress.total
-      ? `اتجهّز ${progress.staged} من ${progress.total} سجل.` : "الدفعات جاهزة. جاري تأكيد الحفظ.");
-  } else {
-    $("progress-bar").removeAttribute("value");
-    text("progress-text", "جاري الاتصال بقاعدة البيانات…");
-  }
+  await renderEmployeeMonth();
 }
 
 function previewRestore(preview) {
@@ -752,20 +718,9 @@ async function backupAction(action, fields = {}) {
   showMessage("", false, "backup-message");
   const controls = [...document.querySelectorAll("#panel-backup button")];
   for (const control of controls) control.disabled = true;
-  let progress = null;
-  if (action === "cloud_export") {
-    setHidden("backup-progress", false);
-    $("progress-bar").removeAttribute("value");
-    text("progress-text", "جاري الاتصال بقاعدة البيانات…");
-    progress = setInterval(() => {
-      if (state.panel === "backup" && state.tab === "manager") refreshManager().catch(() => {});
-    }, 650);
-  }
   try {
     const result = await request(action, fields);
     if (!state.token || state.tab !== "manager") return;
-    if (action === "cloud_export") showMessage(result.count
-      ? `اتحفظ ${result.count} سجل على قاعدة البيانات.` : "مفيش تغييرات جديدة محتاجة تتحفظ.", false, "backup-message");
     if (action === "local_create" && result) showMessage("النسخة اتحفظت على الجهاز.", false, "backup-message");
     if (action === "local_preview" || action === "cloud_preview") previewRestore(result);
     if (action === "legacy_import" && result !== null) {
@@ -775,7 +730,6 @@ async function backupAction(action, fields = {}) {
   } catch (error) {
     showMessage(errorText(error), true, "backup-message");
   } finally {
-    clearInterval(progress);
     state.backupBusy = false;
     for (const control of controls) control.disabled = false;
     await refreshManager();
@@ -846,18 +800,23 @@ $("stock-reason").addEventListener("change", showStockBalance);
 bindForm("stock-form", async () => {
   const reception = stock.edit === "usage";
   const kind = reception ? $("stock-reason").value : stock.edit;
-  await request(reception ? "stock_use" : "stock_record", {
+  const saved = await request(reception ? "stock_use" : "stock_record", {
     kind, item: $("stock-item").value, quantity: Number($("stock-quantity").value),
     purchase: kind === "inbound" ? moneyInput("stock-purchase") : null,
     sale_price: kind === "sale" ? moneyInput("stock-sale-price") : null,
     buyer: kind === "sale" ? $("stock-buyer").value : null,
+    reason: kind === "count" ? $("stock-count-reason").value : null,
     employee: $("stock-employee").value || null
   });
   $("stock-dialog").close();
   await refreshManager();
-  showMessage(kind === "count" ? "الجرد اتسجّل." : "حركة الصنف اتسجّلت.");
+  showMessage(kind === "count" ? "الجرد اتسجّل." : `حركة الصنف اتسجّلت. المتبقي ${saved?.balance ?? "—"}`);
+  if (reception) {
+    await renderRecentStock();
+    $("recent-stock-wrap").open = true;
+  }
+  if (kind === "sale" && saved?.id) await showSaleReceipt(saved.id);
 }, (error) => fieldError("stock-error", errorText(error)));
-bindButton("report-personnel", () => selectReport("personnel"));
 bindButton("report-stock", () => selectReport("stock"));
 $("stock-period").addEventListener("change", fillStockDates);
 for (const id of ["stock-from", "stock-to"]) {
@@ -991,4 +950,6 @@ bindButton("restore-confirm", async () => {
 }, (error) => fieldError("restore-error", errorText(error)));
 
 setupBilling();
+setupOperations();
+setupMobileSync();
 refreshDay().catch((error) => showMessage(errorText(error), true));

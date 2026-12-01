@@ -17,11 +17,11 @@ pub(super) enum Kind {
 impl Kind {
     fn label(self) -> &'static str {
         match self {
-            Self::Opening | Self::Inbound => "بيع للمحل",
-            Self::Usage => "استخدام داخل الصالون",
+            Self::Opening | Self::Inbound => "إضافة كمية",
+            Self::Usage => "استهلاك داخلي",
             Self::Sale => "بيع للزبون",
             Self::Count => "جرد فعلي",
-            Self::Reversal => "تصحيح حركة",
+            Self::Reversal => "حركة ملغية",
         }
     }
 }
@@ -36,12 +36,14 @@ pub(super) struct Movement {
     pub(super) employee: Option<String>,
     actual: Option<i64>,
     pub(super) reverses: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 #[derive(Serialize)]
 pub(super) struct Product<'a> {
     pub(super) id: String,
-    category_id: &'a str,
+    pub(super) category_id: &'a str,
     category: &'a str,
     pub(super) name: &'a str,
     opening: i64,
@@ -129,6 +131,7 @@ pub(super) fn initial(
         employee: None,
         actual: None,
         reverses: None,
+        reason: None,
     });
     Ok(())
 }
@@ -180,7 +183,6 @@ fn record_internal(
             Some(id.to_owned())
         }
         Some(_) => return Err("اختار موظف موجود.".into()),
-        None if reception => return Err("اختار الموظف المسؤول عن الحركة.".into()),
         None => None,
     };
     let (kind, quantity, actual, reverses) = match action {
@@ -211,7 +213,7 @@ fn record_internal(
                     .iter()
                     .any(|other| other.reverses.as_deref() == Some(original))
             {
-                return Err("الحركة دي اتصححت بالفعل أو هي حركة تصحيح.".into());
+                return Err("التراجع عن الحركة دي اتسجّل بالفعل.".into());
             }
             (
                 Kind::Reversal,
@@ -238,6 +240,13 @@ fn record_internal(
             timestamp += chrono::Duration::nanoseconds(1);
         }
     }
+    let reason = request["reason"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if reason.is_some_and(|s| s.chars().count() > 120 || s.chars().any(char::is_control)) {
+        return Err("اكتب السبب في ١٢٠ حرف أو أقل.".into());
+    }
     data.inventory.push(Movement {
         id: id(),
         item: item.into(),
@@ -247,6 +256,7 @@ fn record_internal(
         employee,
         actual,
         reverses,
+        reason: reason.map(str::to_owned),
     });
     Ok(())
 }
@@ -293,6 +303,37 @@ impl Movement {
     }
 }
 
+pub(super) fn cancelled(data: &Data) -> BTreeSet<&str> {
+    data.inventory
+        .iter()
+        .filter_map(|row| {
+            row.reverses
+                .as_deref()
+                .map(|original| [original, row.id.as_str()])
+        })
+        .flatten()
+        .collect()
+}
+
+pub(super) fn recent(data: &Data, today: &str) -> Value {
+    let cancelled = cancelled(data);
+    let products: HashMap<_, _> = products(data).map(|p| (p.id, p.name)).collect();
+    json!(data
+        .inventory
+        .iter()
+        .rev()
+        .filter(|row| matches!(row.kind, Kind::Sale | Kind::Usage)
+            && !cancelled.contains(row.id.as_str())
+            && row.timestamp.format("%Y-%m-%d").to_string() == today
+            && !billing::invoice_movement(data, &row.id))
+        .take(12)
+        .map(
+            |entry| json!({"id":entry.id,"kind":entry.kind,"name":products.get(&entry.item),
+            "quantity":-entry.quantity,"at":entry.timestamp})
+        )
+        .collect::<Vec<_>>())
+}
+
 pub(super) fn report<'a>(data: &'a Data, request: &'a Value) -> Response<Report<'a>> {
     let from = field(request, "from")?;
     let to = field(request, "to")?;
@@ -303,11 +344,7 @@ pub(super) fn report<'a>(data: &'a Data, request: &'a Value) -> Response<Report<
     let catalog: Vec<_> = products(data)
         .filter(|product| item.is_none_or(|id| product.id == id))
         .collect();
-    let reversed: BTreeSet<_> = data
-        .inventory
-        .iter()
-        .filter_map(|entry| entry.reverses.as_deref())
-        .collect();
+    let cancelled = cancelled(data);
     let people: HashMap<_, _> = data
         .people
         .iter()
@@ -325,7 +362,14 @@ pub(super) fn report<'a>(data: &'a Data, request: &'a Value) -> Response<Report<
     };
     for product in catalog {
         let mut totals = Totals::default();
+        let mut visible = Vec::new();
         for movement in sequences.remove(product.id.as_str()).unwrap_or_default() {
+            if cancelled.contains(movement.id.as_str()) {
+                continue;
+            }
+            visible.push(movement);
+        }
+        for movement in visible {
             let day = movement.timestamp.format("%Y-%m-%d").to_string();
             if day.as_str() > to {
                 continue;
@@ -351,8 +395,7 @@ pub(super) fn report<'a>(data: &'a Data, request: &'a Value) -> Response<Report<
                     .employee
                     .as_deref()
                     .and_then(|id| people.get(id).copied()),
-                reversible: movement.kind != Kind::Reversal
-                    && !reversed.contains(movement.id.as_str()),
+                reversible: !billing::invoice_movement(data, &movement.id),
             });
         }
         report.summaries.push(Summary { product, totals });
@@ -601,8 +644,9 @@ mod tests {
             ),
             (12, 0, 1, 0, 11)
         );
-        assert_eq!(result.movements[2].employee_name, Some("علي"));
-        assert_eq!(result.movements[2].balance, 11);
+        assert_eq!(result.movements.len(), 1);
+        assert_eq!(result.movements[0].employee_name, Some("علي"));
+        assert_eq!(result.movements[0].balance, 11);
         let file = excel(&result).unwrap();
         assert_eq!(&file[..4], b"PK\x03\x04");
     }

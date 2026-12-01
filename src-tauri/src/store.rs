@@ -6,6 +6,10 @@ mod cloud;
 mod inventory;
 #[path = "store/legacy.rs"]
 mod legacy;
+#[path = "store/mobile_sync.rs"]
+mod mobile_sync;
+#[path = "store/operations.rs"]
+mod operations;
 #[path = "store/pin.rs"]
 mod pin;
 use argon2::{
@@ -42,6 +46,12 @@ struct Data {
     prices: Vec<billing::Price>,
     #[serde(default)]
     valuations: Vec<billing::Valuation>,
+    #[serde(default)]
+    terms: Vec<operations::Terms>,
+    #[serde(default)]
+    reviews: Vec<operations::Review>,
+    #[serde(default)]
+    expenses: Vec<operations::Expense>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -82,6 +92,8 @@ struct Shift {
     out_epoch: Option<i64>,
     start_min: i64,
     archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scheduled_minutes: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -106,6 +118,7 @@ pub struct Store {
     attempts: u8,
     retry_at: Option<Instant>,
     cloud_busy: bool,
+    mobile_busy: bool,
     progress: (usize, usize),
     preview: Option<(String, Backup, Option<cloud::Sync>)>,
 }
@@ -160,6 +173,7 @@ impl Store {
             attempts: 0,
             retry_at: None,
             cloud_busy: false,
+            mobile_busy: false,
             progress: (0, 0),
             preview: None,
         })
@@ -221,6 +235,30 @@ impl Store {
 
     pub fn dispatch(&mut self, request: Value, token: Option<&str>) -> Response<Value> {
         let action = field(&request, "action")?;
+        let viewer = self.get("mobile_role")?.as_deref() == Some("viewer");
+        if viewer
+            && !matches!(
+                action,
+                "lock"
+                    | "unlock"
+                    | "pin_reset"
+                    | "pin_update"
+                    | "pin_settings"
+                    | "view"
+                    | "manager"
+                    | "invoice_show"
+                    | "stock_catalog"
+                    | "stock_report"
+                    | "stock_excel"
+                    | "stock_receipt"
+                    | "report"
+                    | "financial_report"
+                    | "backup_status"
+            )
+        {
+            return Err("الجهاز ده للمتابعة. التسجيل من تابلت المحل.".into());
+        }
+
         if action == "lock" {
             self.token = None;
             self.preview = None;
@@ -245,6 +283,11 @@ impl Store {
                 | "checkout_catalog"
                 | "invoice_issue"
                 | "invoice_show"
+                | "expense_add"
+                | "stock_recent"
+                | "stock_receipt"
+                | "stock_undo"
+                | "booking_delete"
         ) && (token.is_none() || token != self.token.as_deref())
         {
             return Err("ادخل الرقم السري للإدارة الأول.".into());
@@ -261,6 +304,42 @@ impl Store {
                 let invoice = billing::issue(&mut data, &request, now)?;
                 self.save(&data)?;
                 return Ok(invoice);
+            }
+            "expense_add" => {
+                let expense = operations::add_expense(&mut data, &request, now)?;
+                self.save(&data)?;
+                return Ok(json!(expense));
+            }
+            "deletion_summary" => return operations::deletion_summary(&data, &request),
+            "booking_delete" | "delete" => {
+                let manager = token.is_some() && token == self.token.as_deref();
+                let mut input = request.clone();
+                if action == "booking_delete" {
+                    input["kind"] = json!("booking");
+                }
+                operations::delete(&mut data, &input, now, manager)?;
+            }
+            "employee_terms" => operations::save_terms(&mut data, &request, &today)?,
+            "attendance_review" => operations::review(&mut data, &request, &today)?,
+            "stock_recent" => return Ok(inventory::recent(&data, &today)),
+            "stock_receipt" => return billing::sale_receipt(&data, field(&request, "id")?),
+            "stock_undo" => {
+                let key = field(&request, "id")?;
+                let entry = data
+                    .inventory
+                    .iter()
+                    .find(|row| row.id == key)
+                    .ok_or("الحركة دي مش موجودة.")?;
+                let day = entry.timestamp.format("%Y-%m-%d").to_string();
+                if !matches!(entry.kind, inventory::Kind::Sale | inventory::Kind::Usage)
+                    || day != today
+                    || billing::invoice_movement(&data, key)
+                {
+                    return Err("الحركة دي بتتراجع من الإدارة.".into());
+                }
+                let undo = json!({"item":entry.item,"kind":"reverse","original":key});
+                inventory::record(&mut data, &undo, false, now)?;
+                billing::movement(&mut data, &undo, None, false)?;
             }
             "invoice_show" => return billing::show(&data, &request),
             "invoice_void" => billing::void(&mut data, &request, now)?,
@@ -293,7 +372,7 @@ impl Store {
                     })
                     .collect();
                 return Ok(
-                    json!({"bookings":bookings,"barbers":barbers,"staff":staff,"has_pin":self.get("pin")?.is_some(),"has_recovery":self.get("recovery_pin")?.is_some(),"invoices":bookings.iter().filter_map(|b| billing::active_invoice(&data,&b.id).map(|invoice|(b.id.clone(),invoice))).collect::<std::collections::BTreeMap<_,_>>(),"theme":data.theme.as_deref().unwrap_or("system")}),
+                    json!({"viewer":viewer,"bookings":bookings,"barbers":barbers,"staff":staff,"has_pin":self.get("pin")?.is_some(),"has_recovery":self.get("recovery_pin")?.is_some(),"invoices":bookings.iter().filter_map(|b| billing::active_invoice(&data,&b.id).map(|invoice|(b.id.clone(),invoice))).collect::<std::collections::BTreeMap<_,_>>(),"theme":data.theme.as_deref().unwrap_or("system")}),
                 );
             }
             "theme" => {
@@ -409,6 +488,7 @@ impl Store {
                         {
                             return Err("الحضور متسجّل بالفعل.".into());
                         }
+                        let terms = operations::terms(&data, person, &today);
                         data.shifts.push(Shift {
                             employee: employee.into(),
                             day: today,
@@ -416,8 +496,9 @@ impl Store {
                             in_epoch: now.timestamp(),
                             out_at: None,
                             out_epoch: None,
-                            start_min: person.start_min,
+                            start_min: terms.start,
                             archived: false,
+                            scheduled_minutes: Some(terms.minutes),
                         });
                     }
                     _ => return Err("راجع نوع تسجيل الحضور.".into()),
@@ -425,13 +506,20 @@ impl Store {
             }
             "manager" => {
                 return Ok(
-                    json!({"people":data.people,"categories":data.categories,"stock":inventory::catalog(&data)["products"],"services":data.services,"prices":data.prices,"barber_totals":billing::barber_totals(&data,now.year(),now.month())}),
+                    json!({"people":data.people,"categories":data.categories,"stock":inventory::catalog(&data)["products"],"services":data.services,"prices":data.prices,"barber_totals":billing::barber_totals(&data,now.year(),now.month()),"employee_terms":data.people.iter().map(|p|(p.id.clone(),operations::terms(&data,p,&today))).collect::<std::collections::BTreeMap<_,_>>()}),
                 )
             }
             "stock_catalog" => return Ok(inventory::catalog(&data)),
             "stock_use" | "stock_record" => {
                 inventory::record(&mut data, &request, action == "stock_use", now)?;
                 billing::movement(&mut data, &request, None, false)?;
+                let entry = data.inventory.last().ok_or("الحركة ما اتسجلتش.")?;
+                let balance = inventory::products(&data)
+                    .find(|product| product.id == entry.item)
+                    .map(|p| p.balance);
+                let result = json!({"id":entry.id,"balance":balance});
+                self.save(&data)?;
+                return Ok(result);
             }
             "stock_report" => {
                 return serde_json::to_value(inventory::report(&data, &request)?).map_err(failure)
@@ -578,8 +666,8 @@ impl Store {
                 return Ok(Value::Null);
             }
             "restore" => {
-                if self.cloud_busy {
-                    return Err("استنى لما النسخ السحابي يخلص.".into());
+                if self.cloud_busy || self.mobile_busy {
+                    return Err("استنى لما المزامنة تخلص.".into());
                 }
                 let preview_id = field(&request, "preview_id")?;
                 let (_, backup, remote_sync) = self
@@ -609,6 +697,7 @@ impl Store {
                 .map_err(failure)?;
                 tx.execute("INSERT INTO app_state VALUES ('data',?1) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", [after]).map_err(failure)?;
                 tx.execute("INSERT INTO app_state VALUES ('sync',?1) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", [sync_payload]).map_err(failure)?;
+                tx.execute("INSERT INTO app_state VALUES ('mobile_dirty','1') ON CONFLICT(key) DO UPDATE SET payload='1'",[]).map_err(failure)?;
                 tx.commit().map_err(failure)?;
                 self.preview = None;
                 return Ok(Value::Null);
@@ -670,6 +759,7 @@ impl Store {
         for (key, payload) in [
             ("data", serde_json::to_string(data)),
             ("sync", serde_json::to_string(&sync)),
+            ("mobile_dirty", Ok("1".to_owned())),
         ] {
             tx.execute("INSERT INTO app_state VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload", params![key,payload.map_err(failure)?]).map_err(failure)?;
         }
@@ -756,7 +846,7 @@ fn validate_backup(backup: &Backup) -> Response<()> {
                 && valid_name(&c.name)
                 && c.items.iter().all(|item| valid_name(item))
         });
-    if valid && inventory::validate(data) && billing::validate(data) {
+    if valid && inventory::validate(data) && billing::validate(data) && operations::validate(data) {
         Ok(())
     } else {
         Err("ملف النسخة مش متوافق أو فيه بيانات غير صحيحة.".into())
@@ -773,24 +863,31 @@ fn report(data: &Data, request: &Value, today: &str) -> Response<Value> {
         .filter(|month| (1..=12).contains(month))
         .ok_or("اختار شهر صحيح.")? as u32;
     let first = NaiveDate::from_ymd_opt(year, month, 1).ok_or("اختار تاريخ صحيح.")?;
-    let dates: BTreeSet<_> = data
-        .shifts
-        .iter()
-        .filter(|shift| {
-            NaiveDate::parse_from_str(&shift.day, "%Y-%m-%d")
-                .is_ok_and(|date| date.year() == first.year() && date.month() == first.month())
-        })
-        .map(|shift| shift.day.as_str())
-        .collect();
+    let dates = first
+        .iter_days()
+        .take_while(|date| date.month() == month)
+        .map(|date| date.format("%Y-%m-%d").to_string())
+        .filter(|date| date.as_str() <= today)
+        .collect::<Vec<_>>();
     let mut people = Vec::new();
     for person in &data.people {
-        let (mut present, mut absent, mut late, mut worked) = (0, 0, 0, 0);
+        if request["employee"]
+            .as_str()
+            .is_some_and(|employee| employee != person.id)
+        {
+            continue;
+        }
+        let (mut present, mut absent, mut late, mut worked, mut overtime) = (0, 0, 0, 0, 0);
         let mut days = Vec::new();
-        for date in &dates {
+        for date in dates.iter().map(String::as_str) {
+            let review = data
+                .reviews
+                .iter()
+                .find(|row| row.employee == person.id && row.day == date);
             if let Some(shift) = data
                 .shifts
                 .iter()
-                .find(|s| s.employee == person.id && s.day == *date)
+                .find(|s| s.employee == person.id && s.day == date)
             {
                 present += 1;
                 let time = chrono::DateTime::parse_from_rfc3339(&shift.in_at).map_err(failure)?;
@@ -799,14 +896,16 @@ fn report(data: &Data, request: &Value, today: &str) -> Response<Value> {
                 worked += shift
                     .out_epoch
                     .map_or(0, |out| (out - shift.in_epoch).max(0) / 60);
-                days.push(json!({"date": date, "shift": shift, "late": delay}));
-            } else if *date < today
+                let extra = operations::overtime(shift, person, data);
+                overtime += extra;
+                days.push(json!({"date":date,"shift":shift,"late":delay,"overtime":extra,"review":review}));
+            } else if date < today
                 && person.periods.iter().any(|p| {
-                    p.start.as_str() <= *date && p.end.as_deref().is_none_or(|end| *date < end)
+                    p.start.as_str() <= date && p.end.as_deref().is_none_or(|end| date < end)
                 })
             {
                 absent += 1;
-                days.push(json!({"date": date, "shift": null, "late": 0}));
+                days.push(json!({"date":date,"shift":null,"late":0,"review":review}));
             }
         }
         let bookings = if person.barber {
@@ -816,7 +915,7 @@ fn report(data: &Data, request: &Value, today: &str) -> Response<Value> {
         };
         let completed = bookings.iter().filter(|b| !b["done"].is_null()).count();
         if person.active || !days.is_empty() || !bookings.is_empty() {
-            people.push(json!({"id":person.id,"name":person.name,"present":present,"absent":absent,"late":late,"worked":worked,"days":days,"barber":person.barber,"completed":completed,"bookings":bookings}));
+            people.push(json!({"id":person.id,"name":person.name,"present":present,"absent":absent,"late":late,"worked":worked,"overtime":overtime,"days":days,"barber":person.barber,"completed":completed,"bookings":bookings}));
         }
     }
     Ok(json!({"people": people}))

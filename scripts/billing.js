@@ -58,29 +58,29 @@ function openStockPrice(product) {
   $("stock-price-dialog").showModal();
 }
 
+function updateDiscount() {
+  const checkout = billingState.checkout;
+  const total = checkout.total;
+  let after;
+  try { after = moneyInput("checkout-paid") ?? total; } catch { after = null; }
+  text("checkout-discount", after !== null && after < total ? `الخصم · ${money(total - after)}` : "");
+}
+
 function renderCheckout() {
   const checkout = billingState.checkout;
-  if (!checkout) return;
-  $("checkout-products").replaceChildren(...[...checkout.products.values()].map((line) =>
-    node("div", "invoice-line", node("span", "", `${line.name} × ${line.quantity}`),
-      node("strong", "", money(line.sale_price * line.quantity)),
-      button("شيل", "", () => { checkout.products.delete(line.item); renderCheckout(); }))));
-  const services = checkout.services.filter((service) => checkout.selected.has(service.id));
-  const serviceTotal = services.reduce((sum, service) => sum + service.price, 0);
-  const productTotal = [...checkout.products.values()].reduce((sum, line) => sum + line.sale_price * line.quantity, 0);
-  text("checkout-total", `الإجمالي · ${money(serviceTotal + productTotal)}`);
+  checkout.total = checkout.services.filter((service) => checkout.selected.has(service.id))
+    .reduce((sum, service) => sum + service.price, 0);
+  text("checkout-total", `الإجمالي · ${money(checkout.total)}`);
+  if (!checkout.customPaid) $("checkout-paid").value = String(checkout.total / 100);
+  updateDiscount();
 }
 
 async function openCheckout(booking, barber) {
-  const catalog = await request("checkout_catalog");
-  const checkout = {
-    booking, services: catalog.services, selected: new Set(), products: new Map(),
-    inventory: catalog.products.filter((product) => product.balance > 0)
-  };
+  const { services } = await request("checkout_catalog");
+  const checkout = { booking, services: services.filter((service) => service.price != null), selected: new Set(), total: 0, customPaid: false };
   billingState.checkout = checkout;
   text("checkout-customer", `${booking.name} · الحلّاق: ${barber}`);
-  const services = catalog.services.filter((service) => service.price !== null);
-  $("checkout-services").replaceChildren(...services.map((service) => {
+  $("checkout-services").replaceChildren(...checkout.services.map((service) => {
     const input = node("input");
     input.type = "checkbox";
     input.addEventListener("change", () => {
@@ -90,13 +90,7 @@ async function openCheckout(booking, barber) {
     });
     return node("label", "checkout-choice", input, node("span", "", service.name), node("strong", "", money(service.price)));
   }));
-  if (!services.length) $("checkout-services").append(empty("حدّد أسعار الخدمات من الإدارة الأول."));
-  $("checkout-item").replaceChildren(new Option("اختار صنف", ""),
-    ...checkout.inventory.map((entry) => new Option(`${entry.category} · ${entry.name} (${entry.balance})`, entry.id)));
-  $("checkout-qty").value = "1";
-  setMoneyInput("checkout-price", null);
-  setHidden("checkout-product-fields", !checkout.inventory.length);
-  setHidden("checkout-add", !checkout.inventory.length);
+  if (!checkout.services.length) $("checkout-services").append(empty("حدّد أسعار الخدمات من الإدارة الأول."));
   setHidden("checkout-skip", booking.done_min !== null);
   fieldError("checkout-error", "");
   renderCheckout();
@@ -107,33 +101,39 @@ async function showInvoice(id) {
   displayInvoice(await request("invoice_show", { id }));
 }
 
-function displayInvoice(invoice) {
+async function showSaleReceipt(id) {
+  displayInvoice(await request("stock_receipt", { id }), true);
+}
+
+function displayInvoice(invoice, sale = false) {
+  text("invoice-title", sale ? "إيصال بيع بابا عبده" : "فاتورة بابا عبده");
   const lines = invoice.lines.map((line) =>
     amountLine(`${line.name}${line.quantity === 1 ? "" : ` × ${line.quantity}`}`, money(line.unit_price * line.quantity)));
   $("invoice-content").replaceChildren(
-    node("p", "muted", `${invoice.customer} · الحلّاق: ${invoice.barber}`),
+    node("p", "muted", sale ? (invoice.customer || "بيع في المحل") : `${invoice.customer} · الحلّاق: ${invoice.barber}`),
     node("p", "muted", savedDate(invoice.at)),
     ...lines,
-    node("p", "invoice-total", `الإجمالي · ${money(invoice.total)}`));
+    ...(invoice.paid != null && invoice.paid < invoice.total ? [
+      amountLine("الإجمالي قبل الخصم", money(invoice.total)), amountLine("الخصم", money(invoice.total - invoice.paid))
+    ] : []),
+    node("p", "invoice-total", `${sale ? "الإجمالي" : "المبلغ المحصّل"} · ${money(invoice.paid ?? invoice.total)}`));
   if (invoice.voided) $("invoice-content").append(node("p", "notice warning", "الفاتورة اتلغت."));
   $("invoice-dialog").showModal();
 }
 
-function financialSummary(totals, monthly) {
-  const result = node("section", "panel", node("h3", "", monthly ? "ملخص الشهر" : "محصلة اليوم"),
-    amountLine("الفواتير", money(totals.invoice_revenue)),
-    amountLine("بيع أصناف خارج الفواتير", money(totals.standalone_revenue)),
-    amountLine("إجمالي اللي اتدفع", money(totals.revenue)),
-    amountLine("تكلفة الأصناف المباعة", money(totals.sold_cost)),
-    amountLine("تكلفة الاستخدام الداخلي", money(totals.consumed_cost)),
-    amountLine("صافي قبل مصاريف المحل", totals.net === null ? "التكلفة ناقصة" : money(totals.net)));
-  if (monthly) result.append(
-    amountLine("قيمة شراء البضاعة", money(totals.purchases)),
-    amountLine("ربح بيع الأصناف", totals.product_profit === null ? "التكلفة ناقصة" : money(totals.product_profit)));
-  if (totals.unknown_usage || totals.unknown_sales || totals.unknown_purchases) {
-    result.append(node("p", "notice warning", "في حركات قديمة أو أصناف سعرها ناقص. الأرقام المعروضة تشمل الأسعار المتسجّلة."));
-  }
-  return result;
+function saleCard(sale, showReceipt) {
+  const who = [sale.place, sale.buyer && `الزبون ${sale.buyer}`, sale.employee && `الموظف ${sale.employee}`].filter(Boolean).join(" · ");
+  const card = node("article", "panel", node("strong", "", `${sale.name} × ${sale.quantity}`),
+    node("p", "muted", [savedDate(sale.at), who].filter(Boolean).join(" · ")),
+    amountLine("سعر بيع القطعة", money(sale.unit_sale)), amountLine("إجمالي البيع", money(sale.revenue)),
+    amountLine("تكلفة الشراء", money(sale.cost)), amountLine("ربح البيعة", money(sale.profit)));
+  if (showReceipt && sale.unit_sale != null && sale.quantity > 0) card.append(button("إيصال البيع", "", () => showSaleReceipt(sale.id)));
+  return card;
+}
+
+function closingGroup(label, total, rows) {
+  return node("details", "panel", node("summary", "", `${label} · ${money(total)}`),
+    node("div", "list section-gap", ...(rows.length ? rows : [empty("مفيش تسجيلات في اليوم ده.")])));
 }
 
 async function renderClosing() {
@@ -142,23 +142,26 @@ async function renderClosing() {
   $("closing-day").value = day;
   const report = await request("financial_report", { from: day, to: day });
   if (version !== billingState.closingRequest || state.panel !== "closing" || !state.token) return;
-  const cards = report.barbers.map((person) => amountLine(`${person.name} · ${person.count} فاتورة`, money(person.total)));
-  const bills = report.bills.map(({ invoice, issued_in_period: issued, cancelled_in_period: cancelled, amount }) => {
-    const actions = node("div", "actions",
-      button("اعرض الفاتورة", "", () => showInvoice(invoice.id)));
-    if (!invoice.voided) actions.append(button("الغِ الفاتورة", "", async () => {
-      if (!window.confirm("إلغاء الفاتورة وتسجيل عكس البيع للأصناف؟")) return;
-      await request("invoice_void", { id: invoice.id });
-      await refreshDay();
-      await renderClosing();
-    }));
-    return node("article", "panel", node("strong", "", invoice.customer),
-      node("p", "muted", `${invoice.barber} · ${savedDate(issued ? invoice.at : invoice.voided)}`),
-      amountLine(cancelled ? "المبلغ بعد الإلغاء" : "الإجمالي", money(amount)), actions);
+  const groups = report.barbers.map((person) => {
+    const invoices = report.bills.filter(({ invoice }) => invoice.employee === person.id);
+    return node("details", "panel", node("summary", "", `${person.name} · خلّص ${person.completed} · ${money(person.total)}`),
+      node("div", "list section-gap", ...invoices.map(({ invoice, amount }) => {
+        const actions = node("div", "actions", button("اعرض الفاتورة", "", () => showInvoice(invoice.id)));
+        if (!invoice.voided && !state.viewer) actions.append(button("الغِ الفاتورة", "", async () => {
+          if (!window.confirm("تأكيد إلغاء الفاتورة؟ الإيراد والرصيد هيتحدّثوا.")) return;
+          await request("invoice_void", { id: invoice.id });
+          await renderClosing();
+        }));
+        return node("article", "panel", amountLine(invoice.customer, money(amount)), actions);
+      })));
   });
-  $("closing-output").replaceChildren(financialSummary(report.totals, false),
-    node("section", "panel", node("h3", "", "الفواتير حسب الحلّاق"), ...(cards.length ? cards : [empty("مفيش فواتير في اليوم ده.")])),
-    ...bills);
+  const expenses = report.expenses.map((entry) => node("article", "panel",
+    amountLine(entry.name, money(entry.amount)), node("p", "muted", savedDate(entry.at)),
+    ...(state.viewer ? [] : [button("حذف", "", async () => { await removeRecord("expense", entry); })])));
+  $("closing-output").replaceChildren(
+    closingGroup("الفواتير حسب الحلّاق", report.totals.invoice_revenue, groups),
+    closingGroup("بيع الأجهزة والأصناف", report.totals.standalone_revenue, report.sales.filter((sale) => !sale.invoice).map((sale) => saleCard(sale, true))),
+    closingGroup("نسرياات", report.totals.expenses, expenses));
 }
 
 async function renderProfit() {
@@ -167,24 +170,34 @@ async function renderProfit() {
   const year = date.getFullYear();
   const month = date.getMonth();
   text("profit-month", `${months[month]} ${year}`);
-  const report = await request("financial_report", { from: dateKey(new Date(year, month, 1)), to: dateKey(new Date(year, month + 1, 0)) });
+  const from = dateKey(new Date(year, month, 1));
+  let to = dateKey(new Date(year, month + 1, 0));
+  if (state.today >= from && state.today < to) to = state.today;
+  const report = await request("financial_report", { from, to });
   if (version !== billingState.reportRequest || state.panel !== "report" || stock.view !== "profit" || !state.token) return;
-  const sales = report.sales.map((sale) => {
-    const who = [sale.buyer && `الزبون: ${sale.buyer}`, sale.employee && `الموظف: ${sale.employee}`].filter(Boolean).join(" · ");
-    const card = node("article", "panel", node("strong", "", `${sale.name} × ${sale.quantity}`),
-      node("p", "muted", [savedDate(sale.at), who].filter(Boolean).join(" · ")),
-      amountLine("البيع", money(sale.revenue)), amountLine("تكلفة الشراء", money(sale.cost)),
-      amountLine("ربح الحركة", sale.profit === null ? "التكلفة ناقصة" : money(sale.profit)));
-    if (sale.invoice) card.append(button("اعرض الفاتورة", "", () => showInvoice(sale.invoice)));
-    return card;
+  const { totals } = report;
+  const summary = node("section", "panel", node("h3", "", "ملخص الشهر"),
+    amountLine("محصّل فواتير الخدمات", money(totals.services_revenue)),
+    amountLine("ربح بيع الأجهزة والأصناف", money(totals.product_profit)),
+    amountLine("تكلفة الاستهلاك الداخلي", money(totals.consumed_cost)),
+    amountLine("نسرياات ومصاريف المحل", money(totals.expenses)),
+    amountLine("مرتبات الموظفين", money(totals.salaries)),
+    amountLine("صافي ربح الشهر", totals.monthly_net == null ? "البيانات ناقصة" : money(totals.monthly_net)));
+  if (totals.unknown_usage || totals.unknown_sales || totals.missing_salaries) summary.append(node("p", "notice warning",
+    "كمّل أسعار شراء الأصناف والمرتبات عشان صافي الربح يطلع كامل. سجّل صفر لو مفيش مرتب."));
+  const grouped = new Map();
+  for (const sale of report.sales) {
+    if (!grouped.has(sale.name)) grouped.set(sale.name, []);
+    grouped.get(sale.name).push(sale);
+  }
+  const sales = [...grouped.entries()].map(([name, rows]) => {
+    const sum = (field) => rows.reduce((total, row) => total + (row[field] || 0), 0);
+    const profit = rows.some((row) => row.profit == null) ? null : sum("profit");
+    return node("details", "panel", node("summary", "", `${name} · ${sum("quantity")} قطعة`),
+      amountLine("إجمالي البيع", money(sum("revenue"))), amountLine("الربح", money(profit)), ...rows.map((sale) => saleCard(sale, false)));
   });
-  const purchases = (report.purchases || []).map((purchase) =>
-    node("article", "panel", node("strong", "", `${purchase.name} × ${purchase.quantity}`),
-      node("p", "muted", savedDate(purchase.at)),
-      amountLine("شراء الوحدة", money(purchase.unit_cost)), amountLine("الإجمالي", money(purchase.total))));
-  $("profit-output").replaceChildren(financialSummary(report.totals, true),
-    node("h3", "section-gap", "بيع الأصناف"), ...(sales.length ? sales : [empty("مفيش أصناف اتباعت في الشهر ده.")]),
-    node("h3", "section-gap", "البضاعة اللي دخلت"), ...(purchases.length ? purchases : [empty("مفيش بضاعة دخلت في الشهر ده.")]));
+  $("profit-output").replaceChildren(summary, node("h3", "section-gap", "الأصناف اللي اتباعت"),
+    ...(sales.length ? sales : [empty("مفيش أصناف اتباعت في الشهر ده.")]));
 }
 
 function openPin(mode) {
@@ -220,25 +233,10 @@ function setupBilling() {
     await refreshManager();
   }, (error) => fieldError("stock-price-error", errorText(error)));
 
-  $("checkout-item").addEventListener("change", () => {
-    const product = billingState.checkout?.inventory.find((item) => item.id === $("checkout-item").value);
-    setMoneyInput("checkout-price", product?.retail);
+  $("checkout-paid").addEventListener("input", () => {
+    billingState.checkout.customPaid = Boolean($("checkout-paid").value.trim());
+    updateDiscount();
   });
-  bindButton("checkout-add", () => {
-    const checkout = billingState.checkout;
-    const product = checkout.inventory.find((item) => item.id === $("checkout-item").value);
-    const quantity = Number($("checkout-qty").value);
-    const price = moneyInput("checkout-price");
-    if (!product || !Number.isInteger(quantity) || quantity < 1 || quantity > Math.min(9999, product.balance) || price === null) {
-      throw "اختار صنف واكتب كمية في حدود المتبقي وسعر البيع.";
-    }
-    fieldError("checkout-error", "");
-    checkout.products.set(product.id, { item: product.id, name: product.name, quantity, sale_price: price });
-    $("checkout-item").value = "";
-    $("checkout-qty").value = "1";
-    setMoneyInput("checkout-price", null);
-    renderCheckout();
-  }, (error) => fieldError("checkout-error", errorText(error)));
   bindButton("checkout-cancel", () => $("checkout-dialog").close());
   bindButton("invoice-close", () => $("invoice-dialog").close());
   bindButton("checkout-skip", async () => {
@@ -249,8 +247,10 @@ function setupBilling() {
   }, (error) => fieldError("checkout-error", errorText(error)));
   bindForm("checkout-form", async () => {
     const checkout = billingState.checkout;
-    if ($("checkout-item").value) throw "اضغط «ضيف الصنف للفاتورة» الأول.";
-    const invoice = await request("invoice_issue", { booking: checkout.booking.id, services: [...checkout.selected], products: [...checkout.products.values()] });
+    if (!checkout.selected.size) throw "اختار خدمة واحدة على الأقل.";
+    const paid = moneyInput("checkout-paid") ?? checkout.total;
+    if (paid > checkout.total) throw "المبلغ اللي اتحاسب عليه الزبون لازم يكون في حدود الإجمالي.";
+    const invoice = await request("invoice_issue", { booking: checkout.booking.id, services: [...checkout.selected], products: [], paid });
     $("checkout-dialog").close();
     displayInvoice(invoice);
     await refreshDay();

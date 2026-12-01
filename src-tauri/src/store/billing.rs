@@ -78,6 +78,8 @@ pub(super) struct Invoice {
     at: DateTime<FixedOffset>,
     lines: Vec<Line>,
     total: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    paid: Option<i64>,
     #[serde(default)]
     voided: Option<DateTime<FixedOffset>>,
 }
@@ -96,7 +98,7 @@ pub(super) fn seed(data: &mut Data) {
     }
 }
 
-fn amount(value: &Value) -> Response<Option<i64>> {
+pub(super) fn amount(value: &Value) -> Response<Option<i64>> {
     if value.is_null() {
         return Ok(None);
     }
@@ -368,6 +370,7 @@ pub(super) fn issue(data: &mut Data, request: &Value, now: DateTime<Local>) -> R
         at: now.fixed_offset(),
         lines: Vec::new(),
         total: 0,
+        paid: None,
         voided: None,
     };
     let services = request["services"].as_array().ok_or("اختار الخدمات.")?;
@@ -429,6 +432,16 @@ pub(super) fn issue(data: &mut Data, request: &Value, now: DateTime<Local>) -> R
             .checked_add(multiply(line.unit_price, line.quantity)?)
             .filter(|v| *v <= MAX_TOTAL)
             .ok_or("الإجمالي كبير جدًا.")?;
+    }
+    if let Some(value) = request.get("paid").filter(|value| !value.is_null()) {
+        let paid = value
+            .as_i64()
+            .filter(|n| (0..=invoice.total).contains(n))
+            .ok_or("المبلغ اللي اتحاسب عليه الزبون لازم يكون من صفر لحد الإجمالي.")?;
+        if !products.is_empty() {
+            return Err("سجّل بيع الأصناف من شاشة الحجوزات.".into());
+        }
+        invoice.paid = Some(paid);
     }
     let booking = data
         .bookings
@@ -523,7 +536,7 @@ impl Totals {
     }
 }
 
-fn in_period(at: DateTime<FixedOffset>, from: &str, to: &str) -> bool {
+pub(super) fn in_period(at: DateTime<FixedOffset>, from: &str, to: &str) -> bool {
     let day = at.format("%Y-%m-%d").to_string();
     (from..=to).contains(&day.as_str())
 }
@@ -544,7 +557,10 @@ pub(super) fn financial(data: &Data, request: &Value) -> Response<Value> {
             continue;
         }
         let factor = i64::from(submitted) - i64::from(refunded);
-        let gross = invoice.total * factor;
+        let gross = invoice.paid.unwrap_or(invoice.total) * factor;
+        totals.services_revenue = totals
+            .services_revenue
+            .saturating_sub((invoice.total - invoice.paid.unwrap_or(invoice.total)) * factor);
         totals.invoice_revenue = totals.invoice_revenue.saturating_add(gross);
         for line in &invoice.lines {
             let amount = multiply(line.unit_price, line.quantity)? * factor;
@@ -573,11 +589,23 @@ pub(super) fn financial(data: &Data, request: &Value) -> Response<Value> {
         .collect();
     let mut lines = Vec::new();
     let mut purchases = Vec::new();
-    for entry in data
-        .inventory
-        .iter()
-        .filter(|m| in_period(m.timestamp, from, to))
-    {
+    let mut completed = BTreeMap::<&str, usize>::new();
+    for book in &data.bookings {
+        if book.done_min.is_some() && (from..=to).contains(&book.day.as_str()) {
+            *completed.entry(&book.employee).or_default() += 1;
+            if !grouped.contains_key(&book.employee) {
+                if let Some(person) = data.people.iter().find(|person| person.id == book.employee) {
+                    grouped.insert(person.id.clone(), (person.name.clone(), 0, 0));
+                }
+            }
+        }
+    }
+    let hidden = inventory::cancelled(data);
+    for entry in data.inventory.iter().filter(|m| {
+        in_period(m.timestamp, from, to)
+            && (!hidden.contains(m.id.as_str())
+                || invoice_movement(data, m.reverses.as_deref().unwrap_or(&m.id)))
+    }) {
         let source = entry
             .reverses
             .as_deref()
@@ -627,7 +655,8 @@ pub(super) fn financial(data: &Data, request: &Value) -> Response<Value> {
                     .and_then(|key| data.people.iter().find(|p| p.id == key))
                     .map(|p| p.name.as_str());
                 lines.push(
-                    json!({"name":name,"employee":employee,"at":entry.timestamp,"quantity":qty,
+                    json!({"id":entry.id,"name":name,"employee":employee,"at":entry.timestamp,"quantity":qty,"place":"المحل",
+                    "unit_sale":valuation.and_then(|row|row.sale_price),
                     "revenue":revenue,"cost":cost,"profit":revenue.zip(cost).map(|(r,c)|r-c),
                     "invoice":valuation.and_then(|row|row.invoice.as_deref()),"buyer":valuation.and_then(|row|row.buyer.as_deref())}),
                 );
@@ -658,16 +687,71 @@ pub(super) fn financial(data: &Data, request: &Value) -> Response<Value> {
     });
     lines.reverse();
     purchases.reverse();
+    let (spent, expenses, salaries, missing) = operations::financial(data, from, to);
+    let mut monthly = totals.packed();
+    monthly["expenses"] = json!(spent);
+    monthly["salaries"] = json!(salaries);
+    monthly["missing_salaries"] = json!(missing);
+    monthly["monthly_net"] = json!((missing == 0)
+        .then(|| monthly["net"].as_i64())
+        .flatten()
+        .map(|net| net.saturating_sub(spent).saturating_sub(salaries)));
     Ok(
-        json!({"totals":totals.packed(),"bills":bills,"sales":lines,"purchases":purchases,
-        "barbers":grouped.into_iter().map(|(id,(name,count,total))|json!({"id":id,"name":name,"count":count,"total":total})).collect::<Vec<_>>() }),
+        json!({"totals":monthly,"bills":bills,"sales":lines,"purchases":purchases,"expenses":expenses,
+        "barbers":grouped.into_iter().map(|(id,(name,count,total))|json!({"id":id,"name":name,"count":count,"total":total,
+            "completed":completed.get(id.as_str()).copied().unwrap_or(0)})).collect::<Vec<_>>() }),
+    )
+}
+
+pub(super) fn invoice_movement(data: &Data, id: &str) -> bool {
+    data.valuations
+        .iter()
+        .any(|row| row.movement == id && row.invoice.is_some())
+}
+
+pub(super) fn remove_invoice(data: &mut Data, id: &str, now: DateTime<Local>) -> Response<()> {
+    if data
+        .invoices
+        .iter()
+        .any(|row| row.id == id && row.voided.is_none())
+    {
+        void(data, &json!({"id":id}), now)?;
+    }
+    data.invoices.retain(|row| row.id != id);
+    for row in &mut data.valuations {
+        if row.invoice.as_deref() == Some(id) {
+            row.invoice = None;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn sale_receipt(data: &Data, id: &str) -> Response<Value> {
+    let entry = data
+        .inventory
+        .iter()
+        .find(|row| row.id == id && row.kind == inventory::Kind::Sale)
+        .filter(|row| !inventory::cancelled(data).contains(row.id.as_str()))
+        .ok_or("البيعة دي مش موجودة.")?;
+    let valuation = data
+        .valuations
+        .iter()
+        .find(|row| row.movement == id && row.invoice.is_none())
+        .ok_or("البيعة دي ملهاش إيصال.")?;
+    let price = valuation.sale_price.ok_or("سعر البيع مش متسجّل.")?;
+    let product = inventory::products(data)
+        .find(|p| p.id == entry.item)
+        .ok_or("الصنف ده مش موجود.")?;
+    Ok(
+        json!({"customer":valuation.buyer,"at":entry.timestamp,"total":multiply(price,-entry.quantity)?,
+        "lines":[{"name":product.name,"quantity":-entry.quantity,"unit_price":price}]}),
     )
 }
 
 pub(super) fn barber_bookings(data: &Data, key: &str, year: i32, month: u32) -> Vec<Value> {
     let prefix = format!("{year:04}-{month:02}-");
     data.bookings.iter().filter(|b|b.employee==key&&b.day.starts_with(&prefix)).map(|b|
-        json!({"name":b.name,"day":b.day,"slot":b.slot,"done":b.done_min,"invoice":active_invoice(data,&b.id)})).collect()
+        json!({"id":b.id,"name":b.name,"day":b.day,"slot":b.slot,"done":b.done_min,"invoice":active_invoice(data,&b.id)})).collect()
 }
 
 pub(super) fn validate(data: &Data) -> bool {
@@ -708,6 +792,9 @@ pub(super) fn validate(data: &Data) -> bool {
                     sum.checked_add(line.unit_price * line.quantity)
                 }) == Some(row.total)
                 && row.total <= MAX_TOTAL
+                && row.paid.is_none_or(|paid| {
+                    (0..=row.total).contains(&paid) && row.lines.iter().all(|line| !line.product)
+                })
         })
         && data.valuations.iter().all(|row| {
             movements.contains(row.movement.as_str())

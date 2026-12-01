@@ -2,8 +2,8 @@ use super::*;
 use reqwest::blocking::Client;
 use std::collections::BTreeMap;
 
-const URL: &str = "https://zbtluypacioqegfssqny.supabase.co";
-const KEY: &str = "sb_publishable_oyPg9IcUWIMmBFcg46d-Vg_8MXtR6eG";
+pub(super) const URL: &str = "https://zbtluypacioqegfssqny.supabase.co";
+pub(super) const KEY: &str = "sb_publishable_oyPg9IcUWIMmBFcg46d-Vg_8MXtR6eG";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Record {
@@ -71,6 +71,9 @@ impl Sync {
                     "billing_invoice",
                     "billing_price",
                     "billing_valuation",
+                    "staff_terms",
+                    "staff_review",
+                    "shop_expense",
                 ]
                 .iter()
                 .any(|key| record.payload.get(key).is_some())
@@ -179,6 +182,24 @@ fn flatten(data: &Data) -> Vec<(String, Value)> {
             json!({"kind":"category","deleted":true,"billing_valuation":valuation}),
         ));
     }
+    for row in &data.terms {
+        rows.push((
+            stable(&format!("staff/terms/{}/{}", row.employee, row.effective)),
+            json!({"kind":"category","deleted":true,"staff_terms":row}),
+        ));
+    }
+    for row in &data.reviews {
+        rows.push((
+            stable(&format!("staff/review/{}/{}", row.employee, row.day)),
+            json!({"kind":"category","deleted":true,"staff_review":row}),
+        ));
+    }
+    for row in &data.expenses {
+        rows.push((
+            row.id.clone(),
+            json!({"kind":"category","deleted":true,"shop_expense":row}),
+        ));
+    }
     rows
 }
 
@@ -235,6 +256,30 @@ fn unpack(records: &[Record]) -> Response<Data> {
                 billing::Valuation,
                 |item: &billing::Valuation| stable(&format!("billing/valuation/{}", item.movement))
             );
+            billing_record!(
+                "staff_terms",
+                terms,
+                operations::Terms,
+                |row: &operations::Terms| stable(&format!(
+                    "staff/terms/{}/{}",
+                    row.employee, row.effective
+                ))
+            );
+            billing_record!(
+                "staff_review",
+                reviews,
+                operations::Review,
+                |row: &operations::Review| stable(&format!(
+                    "staff/review/{}/{}",
+                    row.employee, row.day
+                ))
+            );
+            billing_record!(
+                "shop_expense",
+                expenses,
+                operations::Expense,
+                |row: &operations::Expense| row.id.clone()
+            );
         }
         if row["deleted"] == true {
             continue;
@@ -286,7 +331,7 @@ fn unpack(records: &[Record]) -> Response<Data> {
     Ok(data)
 }
 
-struct Cloud {
+pub(super) struct Cloud {
     client: Client,
     token: String,
     refresh: String,
@@ -318,14 +363,14 @@ impl Cloud {
         })
     }
 
-    fn remembered() -> Response<Self> {
+    pub(super) fn remembered() -> Response<Self> {
         let token = credential::read()?.ok_or("سجّل دخول لحساب النسخ الأول.")?;
         let cloud = Self::session("refresh_token", json!({"refresh_token":token}))?;
         credential::write(&cloud.refresh)?;
         Ok(cloud)
     }
 
-    fn rpc(&self, function: &str, input: Value) -> Response<Value> {
+    pub(super) fn rpc(&self, function: &str, input: Value) -> Response<Value> {
         let response = self
             .client
             .post(format!("{URL}/rest/v1/rpc/{function}"))
@@ -523,11 +568,11 @@ pub(super) fn configured() -> bool {
     credential::read().is_ok_and(|value| value.is_some())
 }
 
-mod credential {
+pub(super) mod credential {
     use super::Response;
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
-    fn entry() -> Response<keyring_core::Entry> {
+    fn entry(account: &str) -> Response<keyring_core::Entry> {
         use std::sync::OnceLock;
         static READY: OnceLock<Result<(), String>> = OnceLock::new();
         READY
@@ -541,13 +586,37 @@ mod credential {
                 Ok(())
             })
             .clone()?;
-        keyring_core::Entry::new("com.baba3bdo.mobile", "supabase-backup")
+        keyring_core::Entry::new("com.baba3bdo.mobile", account)
             .map_err(|_| "مخزن الأمان على الجهاز مش متاح.".into())
+    }
+
+    pub(in crate::store) fn device() -> Response<String> {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        {
+            let entry = entry("shop-device")?;
+            match entry.get_password() {
+                Ok(value) => Ok(value),
+                Err(keyring_core::Error::NoEntry) => {
+                    let secret = format!(
+                        "{}{}",
+                        uuid::Uuid::new_v4().simple(),
+                        uuid::Uuid::new_v4().simple()
+                    );
+                    entry
+                        .set_password(&secret)
+                        .map_err(|_| "تعذر حفظ ربط الجهاز.")?;
+                    Ok(secret)
+                }
+                Err(_) => Err("تعذر فتح ربط الجهاز.".into()),
+            }
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        Err("ربط الأجهزة متاح على الموبايل.".into())
     }
 
     pub(super) fn read() -> Response<Option<String>> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        match entry()?.get_password() {
+        match entry("supabase-backup")?.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(_) => Err("تعذر قراءة جلسة النسخ من الجهاز.".into()),
@@ -572,7 +641,7 @@ mod credential {
 
     pub(super) fn clear() -> Response<()> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
-        match entry()?.delete_credential() {
+        match entry("supabase-backup")?.delete_credential() {
             Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(_) => Err("تعذر حذف جلسة النسخ.".into()),
         }

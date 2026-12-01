@@ -130,6 +130,7 @@ pub(super) fn import(data: &mut Data, input: &Value) -> Response<usize> {
                 out_epoch: output.as_ref().map(|t| t.timestamp()),
                 start_min: person.start_min,
                 archived: true,
+                scheduled_minutes: None,
             });
         }
     }

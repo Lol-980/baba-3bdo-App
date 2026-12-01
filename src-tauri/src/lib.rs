@@ -12,6 +12,12 @@ async fn dispatch(
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<Mutex<store::Store>>();
+        if request["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("mobile_"))
+        {
+            return store::Store::mobile_dispatch(&state, &request, token.as_deref());
+        }
         if matches!(
             request["action"].as_str(),
             Some(

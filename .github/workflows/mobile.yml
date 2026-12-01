@@ -36,6 +36,7 @@ jobs:
       - run: npm ci
       - run: node --check scripts/app.js
       - run: node --check scripts/billing.js
+      - run: node --check scripts/operations.js
       - run: npm run tauri -- android build --ci --apk
       - uses: actions/upload-artifact@v5
         with:
