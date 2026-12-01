@@ -401,7 +401,11 @@ function cancelRemoval() {
 
 function personCard(person, totals = [0, 0], terms = {}) {
   const role = person.barber ? "حلّاق" : "موظف";
-  const detail = person.active ? role + " · ميعاد الشغل " + timeLabel(terms.start ?? person.start_min) : "اتشال";
+  const start = terms.start ?? person.start_min;
+  const end = start + (terms.minutes ?? 720);
+  const detail = person.active
+    ? `${role} · من ${timeLabel(start)} لـ${timeLabel(end % 1440)}${end >= 1440 ? " تاني يوم" : ""}`
+    : "اتشال";
   const control = button(person.active ? "شيل" : "رجّعه", "", async () => {
     if (person.active && state.removeRequest?.control !== control) {
       cancelRemoval();

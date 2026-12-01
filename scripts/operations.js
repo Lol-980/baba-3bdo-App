@@ -48,14 +48,44 @@ async function renderEmployeeMonth() {
   if (version === employeeRequest) renderReport(data);
 }
 
+function timeInputMinutes(id) {
+  const value = $(id).value;
+  if (!value) return null;
+  const [hours, minutes] = value.split(":").map(Number);
+  return hours * 60 + minutes;
+}
+
+function clockInput(minutes) {
+  const clock = minutes % 1440;
+  return `${String(Math.floor(clock / 60)).padStart(2, "0")}:${String(clock % 60).padStart(2, "0")}`;
+}
+
+function setShiftEnd() {
+  const start = timeInputMinutes("edit-start");
+  const length = Math.round(Number($("edit-hours").value) * 60);
+  if (start === null || length < 1 || length > 1440) return;
+  $("edit-end").value = clockInput(start + length);
+  setHidden("edit-end-day", start + length < 1440);
+}
+
+function setShiftHours() {
+  const start = timeInputMinutes("edit-start");
+  const end = timeInputMinutes("edit-end");
+  if (start === null || end === null) return;
+  const length = (end - start + 1440) % 1440 || 1440;
+  $("edit-hours").value = Number((length / 60).toFixed(4));
+  setHidden("edit-end-day", end > start);
+}
+
 async function openEmployee(person, terms) {
   employeeInView = person;
   const now = new Date();
   state.month = new Date(now.getFullYear(), now.getMonth(), 1);
   text("employee-title", person.name);
   const start = terms.start ?? person.start_min;
-  $("edit-start").value = `${String(Math.floor(start / 60)).padStart(2, "0")}:${String(start % 60).padStart(2, "0")}`;
-  $("edit-hours").value = (terms.minutes ?? 720) / 60;
+  $("edit-start").value = clockInput(start);
+  $("edit-hours").value = Number(((terms.minutes ?? 720) / 60).toFixed(4));
+  setShiftEnd();
   setMoneyInput("edit-salary", terms.salary);
   $("edit-target").value = terms.target ?? "";
   setHidden("edit-target-field", !person.barber);
@@ -76,11 +106,14 @@ function openAttendance(date, review) {
 }
 
 function setupOperations() {
+  $("edit-start").addEventListener("input", setShiftEnd);
+  $("edit-hours").addEventListener("input", setShiftEnd);
+  $("edit-end").addEventListener("input", setShiftHours);
   bindButton("employee-close", () => $("employee-dialog").close());
   bindForm("employee-edit-form", async () => {
-    const [hours, minutes] = $("edit-start").value.split(":").map(Number);
+    const start = timeInputMinutes("edit-start");
     const target = $("edit-target").value;
-    await request("employee_terms", { id: employeeInView.id, start: hours * 60 + minutes,
+    await request("employee_terms", { id: employeeInView.id, start,
       minutes: Math.round(Number($("edit-hours").value) * 60),
       target: employeeInView.barber && target !== "" ? Number(target) : null, salary: moneyInput("edit-salary") });
     $("employee-dialog").close();

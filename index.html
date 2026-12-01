@@ -277,7 +277,8 @@
       <form id="employee-edit-form">
         <div class="fields">
           <div><label for="edit-start">بداية الشغل</label><input id="edit-start" type="time" required></div>
-          <div><label for="edit-hours">ساعات الوردية</label><input id="edit-hours" type="number" min="0.5" max="24" step="0.25" required></div>
+          <div><label for="edit-end">نهاية الشغل</label><input id="edit-end" type="time" required><span id="edit-end-day" class="muted" hidden>تاني يوم</span></div>
+          <div><label for="edit-hours">ساعات الوردية</label><input id="edit-hours" type="number" min="0.01" max="24" step="any" required></div>
           <div><label for="edit-salary">المرتب الشهري</label><input id="edit-salary" inputmode="decimal" placeholder="ج.م."></div>
           <div id="edit-target-field"><label for="edit-target">هدف زباين الشهر</label><input id="edit-target" type="number" min="0" max="100000" inputmode="numeric"></div>
         </div>

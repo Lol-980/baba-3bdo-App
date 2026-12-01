@@ -60,8 +60,8 @@ pub(super) fn save_terms(data: &mut Data, request: &Value, day: &str) -> Respons
         .ok_or("اختار ميعاد بداية صحيح.")?;
     let minutes = request["minutes"]
         .as_i64()
-        .filter(|v| (30..=1440).contains(v))
-        .ok_or("اكتب عدد ساعات من نص ساعة لـ٢٤ ساعة.")?;
+        .filter(|v| (1..=1440).contains(v))
+        .ok_or("اختار مدة من دقيقة لـ٢٤ ساعة.")?;
     let target = match request["target"].as_u64() {
         Some(value) if person.barber && value <= 100_000 => Some(value as u32),
         _ if request["target"].is_null() => None,
@@ -314,7 +314,7 @@ pub(super) fn validate(data: &Data) -> bool {
             && valid_date(&row.effective)
             && keys.insert((&row.employee, &row.effective))
             && (0..1440).contains(&row.start)
-            && (30..=1440).contains(&row.minutes)
+            && (1..=1440).contains(&row.minutes)
             && row.salary.is_none_or(|x| (0..=100_000_000).contains(&x))
             && row.target.is_none_or(|x| x <= 100_000)
     }) && data.reviews.iter().all(|row| {
