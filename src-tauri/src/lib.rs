@@ -78,7 +78,7 @@ pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(target_os = "android")]
     let builder = builder.plugin(
-        tauri::plugin::Builder::new("booking-contacts")
+        tauri::plugin::Builder::<tauri::Wry>::new("booking-contacts")
             .setup(|app, api| {
                 let picker =
                     api.register_android_plugin("com.baba3bdo.mobile", "ContactPickerPlugin")?;
