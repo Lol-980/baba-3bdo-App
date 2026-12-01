@@ -125,7 +125,7 @@ impl Store {
                     rpc("register", data)?
                 };
                 let linked = field(&role, "role")?;
-                let mut store = state.lock().map_err(failure)?;
+                let store = state.lock().map_err(failure)?;
                 store.put("mobile_role", linked)?;
                 Ok(json!({"role":linked}))
             }

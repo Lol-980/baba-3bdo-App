@@ -269,7 +269,7 @@ pub(super) fn movement(
             .map(|lot| lot.quantity)
             .sum();
         if remaining != -entry.quantity {
-            return Err("جزء من الدفعة دي اتصرف. سجّل جرد فعلي بدل عكس البيع للمحل.".into());
+            return Err("جزء من الدفعة دي اتصرف. سجّل جرد فعلي بدل التراجع عن الإضافة.".into());
         }
     }
     if let Some(original) = original {

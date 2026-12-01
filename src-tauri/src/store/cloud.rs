@@ -628,7 +628,7 @@ pub(super) mod credential {
     pub(super) fn write(token: &str) -> Response<()> {
         #[cfg(any(target_os = "android", target_os = "ios"))]
         {
-            entry()?
+            entry("supabase-backup")?
                 .set_password(token)
                 .map_err(|_| "تعذر حفظ جلسة النسخ.".into())
         }
