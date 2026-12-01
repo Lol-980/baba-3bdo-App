@@ -1,8 +1,44 @@
 mod store;
 
+#[cfg(any(target_os = "android", test))]
+mod contacts;
+
 use serde_json::Value;
 use std::sync::Mutex;
 use tauri::Manager;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+struct BookingContact {
+    name: String,
+    phone: String,
+}
+
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn pick_booking_contact(app: tauri::AppHandle) -> Result<Option<BookingContact>, String> {
+    use tauri::plugin::{mobile::PluginInvokeError, PluginHandle};
+
+    let picker = app.state::<PluginHandle<tauri::Wry>>();
+    let selected: Option<BookingContact> = picker
+        .run_mobile_plugin_async("pick", ())
+        .await
+        .map_err(|error| match error {
+            PluginInvokeError::InvokeRejected(response) => response
+                .message
+                .unwrap_or_else(|| "ما قدرناش نفتح جهات الاتصال. اكتب الرقم يدوي.".into()),
+            _ => "ما قدرناش نفتح جهات الاتصال. اكتب الرقم يدوي.".into(),
+        })?;
+    Ok(selected.map(|mut contact| {
+        contact.phone = contacts::normalize_phone(&contact.phone);
+        contact
+    }))
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn pick_booking_contact() -> Result<Option<BookingContact>, String> {
+    Err("اختيار جهات الاتصال متاح على أندرويد. اكتب الرقم يدوي.".into())
+}
 
 #[tauri::command]
 async fn dispatch(
@@ -40,6 +76,17 @@ async fn dispatch(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::new("booking-contacts")
+            .setup(|app, api| {
+                let picker =
+                    api.register_android_plugin("com.baba3bdo.mobile", "ContactPickerPlugin")?;
+                app.manage(picker);
+                Ok(())
+            })
+            .build(),
+    );
     #[cfg(mobile)]
     let builder = builder
         .plugin(tauri_plugin_fs::init())
@@ -56,7 +103,7 @@ pub fn run() {
             app.manage(Mutex::new(store));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![dispatch])
+        .invoke_handler(tauri::generate_handler![dispatch, pick_booking_contact])
         .run(tauri::generate_context!())
         .expect("BABA 3BDO could not start");
 }

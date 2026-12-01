@@ -1,0 +1,8 @@
+:root[data-keyboard-overlay] main {
+  padding-block-end: calc(105px + var(--keyboard-overlap));
+}
+
+:root[data-keyboard-overlay] dialog {
+  inset-block-end: var(--keyboard-overlap);
+  max-height: var(--keyboard-visible-height);
+}

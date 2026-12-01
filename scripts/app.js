@@ -135,7 +135,191 @@ function endEntry(person, done, remaining) {
     nameBlock(person.name, `خلّص ${done} · فاضل ${remaining}`));
 }
 
-function bookingCard(booking, barber, next, queueNumber) {
+let bookingPress = null;
+let bookingRenderDeferred = false;
+let suppressedBookingClick = null;
+
+function canMoveBooking(booking) {
+  return booking.done_min === null && !state.view.invoices?.[booking.id];
+}
+
+function matchingBookings(timed) {
+  return state.view.bookings.filter((booking) => canMoveBooking(booking) &&
+    (booking.slot !== null) === timed && (!state.filter || booking.employee === state.filter));
+}
+
+async function saveBookingMove(source, target, context, placement) {
+  if (state.tab !== "book" || state.viewer || context.day !== state.date || context.employee !== state.filter) {
+    throw "افتح يوم الحجز وجرّب تاني.";
+  }
+  await request("booking_reorder", {
+    id: source.id, target: target.id, day: context.day, employee: context.employee,
+    slot: source.slot, target_slot: target.slot, placement,
+  });
+  await refreshDay();
+  showMessage(source.slot === null ? "ترتيب الدور اتحفظ." : "المعادين اتبدّلوا.");
+}
+
+function openBookingMove(booking, dropTargetId = null) {
+  const timed = booking.slot !== null;
+  const candidates = matchingBookings(timed);
+  const source = candidates.find((candidate) => candidate.id === booking.id);
+  if (!source) return;
+  const context = { day: state.date, employee: state.filter };
+  const targets = candidates.filter((candidate) => candidate !== source && (!timed || candidate.slot !== source.slot));
+  const dropTarget = targets.find((candidate) => candidate.id === dropTargetId);
+  if (!targets.length || (dropTargetId && !dropTarget)) return;
+
+  const title = node("h2", "", timed ? "تبدّل المعادين؟" : `غيّر دور ${source.name}`);
+  title.id = "booking-move-title";
+  const summary = node("p", "muted section-gap");
+  summary.setAttribute("aria-live", "polite");
+  const choices = node("select", "", new Option("اختار حجز", ""), ...targets.map((target) =>
+    new Option(`${target.name} · ${timed ? timeLabel(target.slot) : `رقم ${candidates.indexOf(target) + 1}`}`, target.id)));
+  choices.id = "booking-move-target";
+  const label = node("label", "", timed ? "الحجز اللي هتبدّل معاه" : "المكان الجديد في الدور");
+  label.htmlFor = choices.id;
+  const choiceField = node("div", "", label, choices);
+  choiceField.hidden = Boolean(dropTarget);
+  const error = node("p", "field-error");
+  error.setAttribute("role", "status");
+  error.hidden = true;
+  const submit = node("button", "primary", timed ? "بدّل المعادين" : "انقل الحجز");
+  submit.type = "submit";
+  const cancel = button("إلغاء", "", () => dialog.close());
+  const form = node("form", "modal", title, choiceField, summary, error, node("div", "actions section-gap", submit, cancel));
+  const dialog = node("dialog", "", form);
+  dialog.setAttribute("aria-labelledby", title.id);
+
+  function updateTarget() {
+    const target = dropTarget || targets.find((candidate) => candidate.id === choices.value);
+    submit.disabled = !target;
+    summary.hidden = !timed || !target;
+    if (timed && target) {
+      summary.replaceChildren(node("span", "", `${source.name} هيبقى الساعة ${timeLabel(target.slot)}`),
+        node("br"), node("span", "", `${target.name} هيبقى الساعة ${timeLabel(source.slot)}`));
+    }
+    error.hidden = true;
+    return target;
+  }
+  updateTarget();
+  choices.addEventListener("change", updateTarget);
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const target = updateTarget();
+    if (!target) return;
+    const placement = candidates.indexOf(source) < candidates.indexOf(target) ? "after" : "before";
+    busy(submit, async () => {
+      choices.disabled = true;
+      cancel.disabled = true;
+      try {
+        await saveBookingMove(source, target, context, placement);
+        dialog.close();
+      } finally {
+        choices.disabled = false;
+        cancel.disabled = false;
+      }
+    }, (failure) => {
+      error.textContent = errorText(failure);
+      error.hidden = false;
+    });
+  });
+  dialog.addEventListener("cancel", (event) => { if (choices.disabled) event.preventDefault(); });
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function bookingDropTarget(press, x, y) {
+  const hovered = document.elementFromPoint(x, y)?.closest("[data-booking-move]");
+  return hovered !== press.card && hovered?.parentElement === press.card.parentElement &&
+    (press.booking.slot === null || hovered.dataset.bookingSlot !== press.card.dataset.bookingSlot) ? hovered : null;
+}
+
+function finishBookingPress(press, event) {
+  if (bookingPress !== press) return;
+  const point = event?.changedTouches?.[0] || event;
+  const target = point && press.active ? bookingDropTarget(press, point.clientX, point.clientY) : null;
+  const placement = target && (press.card.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ? "after" : "before";
+  clearTimeout(press.timer);
+  cancelAnimationFrame(press.frame);
+  press.listeners.abort();
+  press.card.classList.remove("booking-drag-source");
+  press.target?.classList.remove("booking-drop-target");
+  press.preview?.remove();
+  bookingPress = null;
+  if (press.active) {
+    event?.preventDefault();
+    suppressedBookingClick = press.booking.id;
+  }
+  if (bookingRenderDeferred) {
+    bookingRenderDeferred = false;
+    requestAnimationFrame(() => { if (state.tab === "book") renderBookings(); });
+  }
+  if (!target || press.context.day !== state.date || press.context.employee !== state.filter || state.viewer || state.tab !== "book") return;
+  if (press.booking.slot !== null) {
+    openBookingMove(press.booking, target.dataset.bookingMove);
+  } else {
+    const destination = matchingBookings(false).find((booking) => booking.id === target.dataset.bookingMove);
+    if (destination) saveBookingMove(press.booking, destination, press.context, placement)
+      .catch((failure) => showMessage(errorText(failure), true));
+  }
+}
+
+function trackBookingPress(press) {
+  if (bookingPress !== press) return;
+  const edge = 64;
+  if (press.y < edge) window.scrollBy(0, -Math.ceil(Math.max(0, edge - press.y) / 4));
+  if (press.y > window.innerHeight - edge) window.scrollBy(0, Math.ceil(Math.max(0, press.y - window.innerHeight + edge) / 4));
+  const previewX = Math.max(8, Math.min(press.x + 12, window.innerWidth - press.preview.offsetWidth - 8));
+  press.preview.style.transform = `translate(${previewX}px, ${Math.max(8, press.y - 42)}px)`;
+  const target = bookingDropTarget(press, press.x, press.y);
+  if (target !== press.target) {
+    press.target?.classList.remove("booking-drop-target");
+    target?.classList.add("booking-drop-target");
+    press.target = target;
+  }
+  press.frame = requestAnimationFrame(() => trackBookingPress(press));
+}
+
+function startBookingPress(event, booking, card) {
+  const touch = event.type === "touchstart";
+  if (bookingPress || (touch ? event.touches.length !== 1 : event.button !== 0)) return;
+  suppressedBookingClick = null;
+  const point = touch ? event.touches[0] : event;
+  const press = { booking, card, startX: point.clientX, startY: point.clientY, x: point.clientX, y: point.clientY,
+    active: false, frame: null, target: null, listeners: new AbortController(),
+    context: { day: state.date, employee: state.filter } };
+  bookingPress = press;
+  press.timer = setTimeout(() => {
+    press.active = true;
+    card.classList.add("booking-drag-source");
+    press.preview = node("span", "booking-drag-preview", booking.name);
+    press.preview.setAttribute("aria-hidden", "true");
+    document.body.append(press.preview);
+    trackBookingPress(press);
+  }, 420);
+  const signal = press.listeners.signal;
+  document.addEventListener(touch ? "touchmove" : "mousemove", (move) => {
+    if (touch && move.touches.length !== 1) return finishBookingPress(press);
+    const next = touch ? move.touches[0] : move;
+    press.x = next.clientX;
+    press.y = next.clientY;
+    if (press.active) move.preventDefault();
+    else if (Math.hypot(press.x - press.startX, press.y - press.startY) > 10) {
+      suppressedBookingClick = booking.id;
+      finishBookingPress(press);
+    }
+  }, { signal, passive: false });
+  document.addEventListener(touch ? "touchend" : "mouseup", (end) => finishBookingPress(press, end), { signal, passive: false });
+  document.addEventListener("touchcancel", () => finishBookingPress(press), { signal });
+  document.addEventListener("keydown", (key) => { if (key.key === "Escape") finishBookingPress(press); }, { signal });
+  window.addEventListener("blur", () => finishBookingPress(press), { signal });
+}
+
+function bookingCard(booking, barber, next, queueNumber, movable) {
   const done = booking.done_min !== null;
   const card = node("article", `card booking-card${done ? " done" : next ? " next" : ""}`);
   if (booking.slot !== null) {
@@ -145,6 +329,23 @@ function bookingCard(booking, barber, next, queueNumber) {
     card.append(node("div", "avatar", done ? "✓" : String(queueNumber)));
   }
   const copy = nameBlock(booking.name, `الحلّاق: ${barber}`);
+  if (movable) {
+    card.dataset.bookingMove = booking.id;
+    card.dataset.bookingSlot = booking.slot ?? "";
+    const grip = node("span", "", "↕");
+    grip.setAttribute("aria-hidden", "true");
+    const handle = node("button", "name booking-move-handle", node("span", "", booking.name), grip);
+    handle.type = "button";
+    handle.setAttribute("aria-label", `غيّر مكان حجز ${booking.name}`);
+    handle.addEventListener("click", (event) => {
+      if (event.detail && suppressedBookingClick === booking.id) return;
+      openBookingMove(booking);
+    });
+    handle.addEventListener("contextmenu", (event) => event.preventDefault());
+    handle.addEventListener("touchstart", (event) => startBookingPress(event, booking, card), { passive: true });
+    handle.addEventListener("mousedown", (event) => startBookingPress(event, booking, card));
+    copy.firstElementChild.replaceWith(handle);
+  }
   if (booking.phone) {
     const phone = node("bdi", "", booking.phone);
     phone.dir = "ltr";
@@ -182,6 +383,10 @@ function bookingCard(booking, barber, next, queueNumber) {
 
 function renderBookings() {
   if (!state.view) return;
+  if (bookingPress) {
+    bookingRenderDeferred = true;
+    return;
+  }
   const { bookings, barbers } = state.view;
   if (state.filter && !barbers.some((person) => person.id === state.filter)) state.filter = null;
   const counts = new Map();
@@ -191,16 +396,19 @@ function renderBookings() {
     if (booking.done_min !== null) finished.set(booking.employee, (finished.get(booking.employee) || 0) + 1);
   }
   const filtered = state.filter ? bookings.filter((item) => item.employee === state.filter) : bookings;
-  const queue = filtered.filter((booking) => booking.slot === null)
-    .sort((a, b) => Number(a.done_min !== null) - Number(b.done_min !== null));
+  const waitlist = filtered.filter((booking) => booking.slot === null && booking.done_min === null);
+  const servedQueue = filtered.filter((booking) => booking.slot === null && booking.done_min !== null);
+  const queueCount = waitlist.length + servedQueue.length;
   const appointments = filtered.filter((booking) => booking.slot !== null).sort((a, b) => a.slot - b.slot);
+  const movableQueue = !state.viewer && waitlist.filter(canMoveBooking).length > 1;
+  const movableAppointments = !state.viewer && new Set(appointments.filter(canMoveBooking).map((booking) => booking.slot)).size > 1;
   const done = state.filter ? (finished.get(state.filter) || 0) : [...finished.values()].reduce((a, b) => a + b, 0);
   const names = new Map(barbers.map((p) => [p.id, p.name]));
 
   text("day-label", `${state.date === state.today ? "النهارده · " : ""}${dateLabel(state.date)}`);
   $("stats").replaceChildren(...[
     [filtered.length, state.date === state.today ? "زباين النهارده" : "زباين اليوم"],
-    [queue.length, "بالدور"], [appointments.length, "بميعاد"], [done, "خلّصوا"],
+    [queueCount, "بالدور"], [appointments.length, "بميعاد"], [done, "خلّصوا"],
   ].map(([total, label]) => node("div", "stat", node("strong", "", String(total)), node("span", "", label))));
 
   const activeChip = $("chips").contains(document.activeElement) ? document.activeElement.dataset.filter : undefined;
@@ -222,13 +430,14 @@ function renderBookings() {
     ? `${summary} · ${customers(filtered.length)} · خلّص ${done} من ${filtered.length}`
     : "ضيف الحلّاقين من «الإدارة» الأول، وبعدها تقدر تحجز.");
 
-  $("queue").replaceChildren(...(queue.length
-    ? queue.map((item, index) => bookingCard(item, names.get(item.employee), index === 0 && item.done_min === null, index + 1))
+  $("queue").replaceChildren(...(queueCount
+    ? [...waitlist.map((item, index) => bookingCard(item, names.get(item.employee), index === 0, index + 1, movableQueue && canMoveBooking(item))),
+      ...servedQueue.map((item) => bookingCard(item, names.get(item.employee), false, 0, false))]
     : [empty("مفيش حد بالدور. دوس «احجز لزبون» عشان تضيف زبون.")]));
   $("appts").replaceChildren(...(appointments.length
-    ? appointments.map((item) => bookingCard(item, names.get(item.employee), false, 0))
+    ? appointments.map((item) => bookingCard(item, names.get(item.employee), false, 0, movableAppointments && canMoveBooking(item)))
     : [empty("مفيش مواعيد. اختار «بميعاد» وإنت بتحجز لزبون.")]));
-  text("queue-count", String(queue.length));
+  text("queue-count", String(queueCount));
   text("appt-count", String(appointments.length));
   setHidden("end", !barbers.length);
   $("tally").replaceChildren(...barbers.map((p) => endEntry(p, finished.get(p.id) || 0, (counts.get(p.id) || 0) - (finished.get(p.id) || 0))));

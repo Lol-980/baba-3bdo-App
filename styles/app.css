@@ -115,6 +115,17 @@ main { max-width: 1260px; margin: auto; padding: 24px 30px 105px; }
 .booking-card > .booking-actions { grid-column: 1 / -1; }
 .booking-card > .badge { grid-column: 2; justify-self: start; }
 .booking-card bdi { white-space: nowrap; }
+.booking-move-handle { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 36px; padding: 0 1px; text-align: start; border: 0; background: transparent; user-select: none; -webkit-touch-callout: none; }
+.booking-move-handle > span:last-child { color: var(--muted); font-size: 14px; flex: none; }
+.booking-drag-source { opacity: .62; }
+.booking-drop-target { outline: 2px solid var(--blue); outline-offset: 1px; }
+.booking-drag-preview { position: fixed; inset: 0 auto auto 0; z-index: 20; pointer-events: none; max-width: min(65vw, 260px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 11px; border-radius: 10px; background: var(--ink); color: var(--bg); font-weight: 800; }
+.booking-contact-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.booking-contact-label button { display: inline-flex; align-items: center; gap: 6px; }
+.booking-contact-icon { display: inline-grid; justify-items: center; gap: 2px; }
+.booking-contact-icon::before, .booking-contact-icon::after { content: ""; border: 1.5px solid currentColor; }
+.booking-contact-icon::before { inline-size: 6px; block-size: 6px; border-radius: 50%; }
+.booking-contact-icon::after { inline-size: 13px; block-size: 6px; border-radius: 6px 6px 2px 2px; }
 .booking-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
 .call { color: var(--green); background: var(--green-bg); }
 .undo { border-color: transparent; color: var(--blue); text-decoration: underline; padding-inline: 8px; }

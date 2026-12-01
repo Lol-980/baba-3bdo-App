@@ -276,6 +276,7 @@ impl Store {
                 | "theme"
                 | "book"
                 | "booking_action"
+                | "booking_reorder"
                 | "shift"
                 | "call"
                 | "stock_catalog"
@@ -431,6 +432,7 @@ impl Store {
                     done_min: None,
                 });
             }
+            "booking_reorder" => reorder_booking(&mut data, &request)?,
             "booking_action" => {
                 let booking_id = field(&request, "id")?;
                 if request["change"] == "undo"
@@ -767,6 +769,85 @@ impl Store {
     }
 }
 
+fn reorder_booking(data: &mut Data, request: &Value) -> Response<()> {
+    let id = field(request, "id")?;
+    let target_id = field(request, "target")?;
+    let day = field(request, "day")?;
+    let employee = request["employee"].as_str();
+    let in_scope = |booking: &Booking| {
+        booking.day == day && employee.is_none_or(|selected| booking.employee == selected)
+    };
+    let locate = |booking_id| {
+        data.bookings
+            .iter()
+            .position(|booking| booking.id == booking_id && in_scope(booking))
+            .ok_or_else(|| "الحجز اتغيّر. حدّث الشاشة وجرّب تاني.".to_owned())
+    };
+    let source_index = locate(id)?;
+    let target_index = locate(target_id)?;
+    if source_index == target_index {
+        return Ok(());
+    }
+    let source = &data.bookings[source_index];
+    let target = &data.bookings[target_index];
+    let can_move = |booking: &Booking| {
+        booking.done_min.is_none() && billing::active_invoice(data, &booking.id).is_none()
+    };
+    if !can_move(source) || !can_move(target) {
+        return Err("اختار حجزين لسه ما خلصوش.".into());
+    }
+    match (source.slot, target.slot) {
+        (None, None) => {
+            let placement = field(request, "placement")?;
+            if !matches!(placement, "before" | "after") {
+                return Err("اختار مكان في الدور.".into());
+            }
+            // A filtered move keeps the slots occupied by other barbers' bookings in place.
+            let indices: Vec<_> = (source_index.min(target_index)..=source_index.max(target_index))
+                .filter(|&index| {
+                    let booking = &data.bookings[index];
+                    in_scope(booking) && booking.slot.is_none() && can_move(booking)
+                })
+                .collect();
+            if source_index < target_index {
+                let end = indices.len() - usize::from(placement == "before");
+                for pair in indices[..end].windows(2) {
+                    data.bookings.swap(pair[0], pair[1]);
+                }
+            } else {
+                let start = usize::from(placement == "after");
+                for pair in indices[start..].windows(2).rev() {
+                    data.bookings.swap(pair[0], pair[1]);
+                }
+            }
+        }
+        (Some(source_slot), Some(target_slot)) => {
+            if Some(source_slot) != request["slot"].as_i64()
+                || Some(target_slot) != request["target_slot"].as_i64()
+            {
+                return Err("المعاد اتغيّر. حدّث الشاشة وراجع الساعتين تاني.".into());
+            }
+            if source_slot == target_slot {
+                return Ok(());
+            }
+            let conflict = data.bookings.iter().any(|booking| {
+                booking.day == day
+                    && booking.id != id
+                    && booking.id != target_id
+                    && ((booking.employee == source.employee && booking.slot == Some(target_slot))
+                        || (booking.employee == target.employee && booking.slot == Some(source_slot)))
+            });
+            if conflict {
+                return Err("في حجز تاني لنفس الحلاق في المعاد الجديد.".into());
+            }
+            data.bookings[source_index].slot = Some(target_slot);
+            data.bookings[target_index].slot = Some(source_slot);
+        }
+        _ => return Err("اختار حجز من نفس القايمة.".into()),
+    }
+    Ok(())
+}
+
 fn read_backup(file: std::fs::File) -> Response<Vec<u8>> {
     use std::io::Read;
     const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -924,6 +1005,85 @@ fn report(data: &Data, request: &Value, today: &str) -> Response<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_booking(name: &str, employee: &str, day: &str, slot: Option<i64>) -> Booking {
+        Booking {
+            id: id(),
+            employee: employee.into(),
+            name: name.into(),
+            phone: "01000000000".into(),
+            day: day.into(),
+            slot,
+            arrived: false,
+            done_min: None,
+        }
+    }
+
+    #[test]
+    fn filtered_queue_move_survives_reopen_and_keeps_other_bookings_in_place() {
+        let directory = std::env::temp_dir().join(id());
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("test.sqlite");
+        let mut store = Store::open(&path).unwrap();
+        let day = "2026-12-01";
+        let primary = id();
+        let other = id();
+        let first = test_booking("علي", &primary, day, None);
+        let second = test_booking("محمد", &primary, day, None);
+        let hidden = test_booking("كريم", &other, day, None);
+        let tomorrow = test_booking("أحمد", &primary, "2026-12-02", None);
+        let mut finished = test_booking("حسن", &primary, day, None);
+        finished.done_min = Some(600);
+        let saved = json!({"people":[],"bookings":[first,hidden,tomorrow,finished,second],"shifts":[],"categories":[],"theme":null});
+        store.put("data", &saved.to_string()).unwrap();
+        let move_request = json!({"action":"booking_reorder","id":first.id,"target":second.id,
+            "day":day,"employee":primary,"placement":"after"});
+        store.dispatch(move_request.clone(), None).unwrap();
+        store.dispatch(move_request.clone(), None).unwrap();
+        let mut invalid = move_request.clone();
+        invalid["target"] = json!(finished.id);
+        assert!(store.dispatch(invalid, None).is_err());
+        assert_eq!(store.get("mobile_dirty").unwrap().as_deref(), Some("1"));
+        drop(store);
+
+        let mut reopened = Store::open(&path).unwrap();
+        let records = json!(reopened.load_data().unwrap().bookings);
+        assert_eq!(records, json!([second,hidden,tomorrow,finished,first]));
+        reopened.put("mobile_role", "viewer").unwrap();
+        assert!(reopened.dispatch(move_request, None).is_err());
+        drop(reopened);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn appointment_swap_checks_conflicts_and_stale_times_before_changing_either_booking() {
+        let mut store = Store::open(Path::new(":memory:")).unwrap();
+        let day = "2026-12-01";
+        let primary = id();
+        let other = id();
+        let first = test_booking("علي", &primary, day, Some(600));
+        let second = test_booking("محمد", &other, day, Some(630));
+        let blocker = test_booking("كريم", &primary, day, Some(630));
+        let mut data = Data {
+            bookings: vec![first.clone(), second.clone(), blocker],
+            ..Data::default()
+        };
+        store.save(&data).unwrap();
+        let request = json!({"action":"booking_reorder","id":first.id,"target":second.id,
+            "day":day,"slot":600,"target_slot":630});
+        assert!(store.dispatch(request.clone(), None).is_err());
+        assert_eq!(json!(store.load_data().unwrap().bookings), json!(data.bookings));
+
+        data.bookings.pop();
+        store.save(&data).unwrap();
+        store.dispatch(request.clone(), None).unwrap();
+        assert!(store.dispatch(request, None).is_err());
+        let mut first = first;
+        let mut second = second;
+        first.slot = Some(630);
+        second.slot = Some(600);
+        assert_eq!(json!(store.load_data().unwrap().bookings), json!([first,second]));
+    }
 
     #[test]
     fn booking_and_staff_persist_with_manager_access_control() {

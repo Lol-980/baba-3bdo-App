@@ -3,9 +3,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>بابا عبده · BABA 3BDO</title>
   <link rel="stylesheet" href="styles/app.css">
+  <link rel="stylesheet" href="styles/keyboard.css">
   <script src="scripts/billing.js" defer></script>
   <script src="scripts/operations.js" defer></script>
   <script src="scripts/app.js" defer=""></script>
+  <script src="scripts/contacts.js" defer></script>
+  <script src="scripts/keyboard.js" defer></script>
 </head>
 <body>
   <div id="splash" class="splash">
@@ -240,7 +243,10 @@
     <form id="booking-form" class="modal" novalidate="">
       <h2 id="booking-title">احجز لزبون</h2>
       <p id="booking-day" class="muted"></p>
-      <label for="customer">اسم الزبون</label>
+      <div class="booking-contact-label">
+        <label for="customer">اسم الزبون</label>
+        <button id="booking-contact" type="button" hidden><span class="booking-contact-icon" aria-hidden="true"></span> جهات الاتصال</button>
+      </div>
       <input id="customer" maxlength="120" placeholder="أحمد سمير" required="" aria-describedby="customer-error">
       <p id="customer-error" class="field-error" hidden=""></p>
       <label for="phone">رقم الموبايل</label>
