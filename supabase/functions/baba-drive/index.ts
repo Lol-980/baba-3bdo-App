@@ -61,8 +61,28 @@ async function rpc(name: string, body: Record<string, unknown>) {
     headers: { apikey: serviceRole!, Authorization: `Bearer ${serviceRole}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (!response.ok) throw new Failure(response.status === 403 ? 403 : 502);
+  if (!response.ok) {
+    console.warn(`[baba-drive] database ${name} returned ${response.status}`);
+    throw new Failure(response.status === 403 ? 403 : 502);
+  }
   return response.status === 204 ? null : response.json();
+}
+
+const googleErrorReasons = new Set([
+  "invalid_client", "invalid_grant", "invalid_scope", "SERVICE_DISABLED",
+  "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "accessNotConfigured", "insufficientPermissions",
+  "storageQuotaExceeded", "rateLimitExceeded", "userRateLimitExceeded", "notFound",
+]);
+
+async function verifyGoogleResponse(response: Response, operation: string) {
+  if (response.ok) return;
+  const body = await response.json().catch(() => null);
+  const error = body?.error;
+  const details: Array<{ reason?: unknown } | null> = Array.isArray(error?.details) ? error.details : [];
+  const reasons = [error, error?.errors?.[0]?.reason, ...details.map(detail => detail?.reason)];
+  const reason = reasons.find(value => typeof value === "string" && googleErrorReasons.has(value));
+  console.warn(`[baba-drive] Google ${operation} returned ${response.status}${reason ? ` (${reason})` : ""}`);
+  throw new Failure(502);
 }
 
 async function exchange(fields: Record<string, string>, config: DriveConfig) {
@@ -70,7 +90,7 @@ async function exchange(fields: Record<string, string>, config: DriveConfig) {
     method: "POST",
     body: new URLSearchParams({ ...fields, client_id: config.client_id, client_secret: config.client_secret }),
   });
-  if (!reply.ok) throw new Failure(502);
+  await verifyGoogleResponse(reply, fields.grant_type);
   return await reply.json();
 }
 
@@ -97,7 +117,7 @@ async function callback(url: URL, config: DriveConfig) {
   const identity = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
     headers: { Authorization: `Bearer ${tokens.access_token}` },
   });
-  if (!identity.ok) throw new Failure(502);
+  await verifyGoogleResponse(identity, "account lookup");
   const user = await identity.json();
   if (typeof user.email !== "string") throw new Failure(502);
   await rpc("set", { account_name: user.email, encrypted_credential: await seal(tokens.refresh_token, config) });
@@ -113,11 +133,11 @@ function driveFileId(value: unknown): string {
   return value;
 }
 
-async function findFile(authorization: Record<string, string>, query: string): Promise<string | undefined> {
+async function findFile(authorization: Record<string, string>, query: string, operation: string): Promise<string | undefined> {
   const search = new URL(driveFiles);
   search.search = new URLSearchParams({ q: `trashed = false and ${query}`, fields: "files(id)", pageSize: "1" }).toString();
   const response = await fetch(search, { headers: authorization });
-  if (!response.ok) throw new Failure(502);
+  await verifyGoogleResponse(response, operation);
   const { files } = await response.json();
   if (!Array.isArray(files)) throw new Failure(502);
   return files.length ? driveFileId(files[0].id) : undefined;
@@ -125,7 +145,7 @@ async function findFile(authorization: Record<string, string>, query: string): P
 
 async function backupFolder(authorization: Record<string, string>): Promise<string> {
   const existing = await findFile(authorization,
-    `mimeType = '${folderType}' and appProperties has { key='baba_backup_folder' and value='${folderMarker}' }`);
+    `mimeType = '${folderType}' and appProperties has { key='baba_backup_folder' and value='${folderMarker}' }`, "folder lookup");
   if (existing) return existing;
 
   const folder = await fetch(`${driveFiles}?fields=id`, {
@@ -134,7 +154,7 @@ async function backupFolder(authorization: Record<string, string>): Promise<stri
     body: JSON.stringify({ name: "بابا عبده - النسخ الاحتياطية", mimeType: folderType,
       appProperties: { baba_backup_folder: folderMarker } }),
   });
-  if (!folder.ok) throw new Failure(502);
+  await verifyGoogleResponse(folder, "folder creation");
   return driveFileId((await folder.json()).id);
 }
 
@@ -148,7 +168,7 @@ async function backup(device: string, config: DriveConfig) {
   const authorization = { Authorization: `Bearer ${tokens.access_token}` };
   const folderId = await backupFolder(authorization);
   const existing = await findFile(authorization,
-    `'${folderId}' in parents and appProperties has { key='baba_backup_day' and value='${jobId}' }`);
+    `'${folderId}' in parents and appProperties has { key='baba_backup_day' and value='${jobId}' }`, "backup lookup");
   if (!existing) {
     const boundary = crypto.randomUUID();
     const at = new Date().toISOString();
@@ -160,7 +180,7 @@ async function backup(device: string, config: DriveConfig) {
       headers: { ...authorization, "Content-Type": `multipart/related; boundary=${boundary}` },
       body: `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${body}\r\n--${boundary}--\r\n`,
     });
-    if (!upload.ok) throw new Failure(502);
+    await verifyGoogleResponse(upload, "backup upload");
   }
   const uploadedAt = await rpc("done", { link_id: job.generation, backup_day: job.day });
   return Response.json({ connected: true, account: job.account, uploaded_at: uploadedAt });
