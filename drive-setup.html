@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-nuzRS9PLpkqPK7Ri/D4C/MEN9wCur0whjqVs0sV5xTc='; style-src 'unsafe-inline'; base-uri 'none'; form-action https://zbtluypacioqegfssqny.supabase.co/functions/v1/baba-drive/setup">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex, nofollow">
+  <title>إعداد نسخ بابا عبده</title>
+  <style>
+    body { margin: 0 auto; max-width: 580px; padding: 36px 18px; font: 17px/1.65 system-ui, sans-serif; background: #0a1422; color: #eaf0f7; }
+    main { background: #12233a; border-radius: 16px; padding: 24px; }
+    h1 { font-size: 1.4rem; margin: 0; }
+    p { color: #c7d7e8; }
+    label { display: block; font-weight: 600; margin-top: 12px; }
+    input, button { box-sizing: border-box; display: block; width: 100%; margin-top: 6px; padding: 10px; border: 1px solid #596e85; border-radius: 8px; font: inherit; }
+    input { background: #0a1422; color: #eaf0f7; }
+    form button { margin-top: 22px; background: #b62e29; color: white; font-weight: 700; cursor: pointer; }
+    small { display: block; margin-top: 12px; color: #c7d7e8; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>تحديث مفتاح Google لبابا عبده</h1>
+  <p id="missing-link" role="status">افتح رابط التحديث الخاص بيك عشان تظهر خانة المفتاح.</p>
+  <form id="setup-form" hidden action="https://zbtluypacioqegfssqny.supabase.co/functions/v1/baba-drive/setup" method="post" enctype="application/x-www-form-urlencoded" autocomplete="off">
+    <p>الصق مفتاح Google الجديد. زر الحفظ بيبعته مباشرة لمشروع بابا عبده.</p>
+    <input type="hidden" id="setup-code" name="setup_code">
+    <input type="hidden" name="client_id" value="556198928744-nq9c7ckmub40b0u3qj2vlem07iuock4v.apps.googleusercontent.com">
+    <label for="client-secret" dir="ltr">Client Secret</label>
+    <input id="client-secret" name="client_secret" type="password" dir="ltr" autocomplete="off" maxlength="127" required>
+    <button type="submit">احفظ إعداد Google</button>
+    <small>الرابط خاص بإعداد المحل وصالح لاستخدام واحد.</small>
+  </form>
+</main>
+<script>
+const setupCode = new URLSearchParams(location.hash.slice(1)).get("code");
+if (setupCode && /^[a-f0-9]{64}$/.test(setupCode)) {
+  document.getElementById("setup-code").value = setupCode;
+  document.getElementById("setup-form").hidden = false;
+  document.getElementById("missing-link").hidden = true;
+  history.replaceState(null, "", location.pathname);
+}
+</script>
+</body>
+</html>
