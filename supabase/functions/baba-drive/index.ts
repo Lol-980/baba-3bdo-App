@@ -98,6 +98,40 @@ async function callback(url: URL) {
   return page("Google Drive اتربط. تقدر ترجع لتطبيق بابا عبده.");
 }
 
+const driveFiles = "https://www.googleapis.com/drive/v3/files";
+const folderType = "application/vnd.google-apps.folder";
+const folderMarker = "baba_3bdo_mobile";
+
+function driveFileId(value: unknown): string {
+  if (typeof value !== "string" || !/^[a-zA-Z0-9_-]+$/.test(value)) throw new Failure(502);
+  return value;
+}
+
+async function findFile(authorization: Record<string, string>, query: string): Promise<string | undefined> {
+  const search = new URL(driveFiles);
+  search.search = new URLSearchParams({ q: `trashed = false and ${query}`, fields: "files(id)", pageSize: "1" }).toString();
+  const response = await fetch(search, { headers: authorization });
+  if (!response.ok) throw new Failure(502);
+  const { files } = await response.json();
+  if (!Array.isArray(files)) throw new Failure(502);
+  return files.length ? driveFileId(files[0].id) : undefined;
+}
+
+async function backupFolder(authorization: Record<string, string>): Promise<string> {
+  const existing = await findFile(authorization,
+    `mimeType = '${folderType}' and appProperties has { key='baba_backup_folder' and value='${folderMarker}' }`);
+  if (existing) return existing;
+
+  const folder = await fetch(`${driveFiles}?fields=id`, {
+    method: "POST",
+    headers: { ...authorization, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "بابا عبده - النسخ الاحتياطية", mimeType: folderType,
+      appProperties: { baba_backup_folder: folderMarker } }),
+  });
+  if (!folder.ok) throw new Failure(502);
+  return driveFileId((await folder.json()).id);
+}
+
 async function backup(device: string) {
   const job = await rpc("job", { device_secret: device });
   if (!job.connected || !job.snapshot || !job.credential) {
@@ -106,17 +140,14 @@ async function backup(device: string) {
   const jobId = `baba-${job.day}`;
   const tokens = await exchange({ grant_type: "refresh_token", refresh_token: await unseal(job.credential) });
   const authorization = { Authorization: `Bearer ${tokens.access_token}` };
-  const search = new URL("https://www.googleapis.com/drive/v3/files");
-  search.search = new URLSearchParams({ q: `trashed = false and appProperties has { key='baba_backup_day' and value='${jobId}' }`,
-    fields: "files(id)", pageSize: "1" }).toString();
-  const existing = await fetch(search, { headers: authorization });
-  if (!existing.ok) throw new Failure(502);
-  const files = (await existing.json()).files;
-  if (!files.length) {
+  const folderId = await backupFolder(authorization);
+  const existing = await findFile(authorization,
+    `'${folderId}' in parents and appProperties has { key='baba_backup_day' and value='${jobId}' }`);
+  if (!existing) {
     const boundary = crypto.randomUUID();
     const at = new Date().toISOString();
     const metadata = JSON.stringify({ name: `BABA-3BDO-${job.day}.json`, mimeType: "application/json",
-      appProperties: { baba_backup_day: jobId } });
+      parents: [folderId], appProperties: { baba_backup_day: jobId } });
     const body = JSON.stringify({ version: 1, saved_at: at, data: job.snapshot });
     const upload = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
       method: "POST",
