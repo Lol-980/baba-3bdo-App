@@ -137,7 +137,7 @@ function endEntry(person, done, remaining) {
 
 function bookingCard(booking, barber, next, queueNumber) {
   const done = booking.done_min !== null;
-  const card = node("article", `card${done ? " done" : next ? " next" : ""}`);
+  const card = node("article", `card booking-card${done ? " done" : next ? " next" : ""}`);
   if (booking.slot !== null) {
     const [hour, meridiem] = clockParts(booking.slot);
     card.append(node("div", "time", hour, node("small", "", meridiem)));

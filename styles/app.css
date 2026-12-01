@@ -111,6 +111,10 @@ main { max-width: 1260px; margin: auto; padding: 24px 30px 105px; }
 .time small { display: block; font-size: 12px; font-weight: 700; margin-block-start: 2px; }
 .badge { display: inline-block; background: var(--green-bg); color: var(--green); padding: 4px 8px; border-radius: 8px; font-size: 13px; font-weight: 800; }
 .card-copy .badge { margin-block-start: 4px; }
+.booking-card { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+.booking-card > .booking-actions { grid-column: 1 / -1; }
+.booking-card > .badge { grid-column: 2; justify-self: start; }
+.booking-card bdi { white-space: nowrap; }
 .booking-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 6px; }
 .call { color: var(--green); background: var(--green-bg); }
 .undo { border-color: transparent; color: var(--blue); text-decoration: underline; padding-inline: 8px; }
@@ -208,7 +212,6 @@ dialog::backdrop { background: #050a15a8; }
   .report-row > :last-child { grid-column: 1/-1; }
   .fields { grid-template-columns: 1fr; }
   .card { flex-wrap: wrap; }
-  .card > .booking-actions { flex-basis: 100%; }
 }
 
 :root { --mobile-tone-1:#edf0eb; --mobile-tone-2:#fff; --mobile-tone-3:#0f1e33; --mobile-tone-4:#536273; --mobile-tone-5:#d8dfda; --mobile-tone-6:#e3e9ef; --mobile-tone-7:#bb2925; --mobile-tone-8:#1f4e8c; --mobile-tone-9:#1f6a42; --mobile-tone-10:#e1f2e7; --mobile-tone-11:#a72921; --mobile-tone-12:#6b430c; --mobile-tone-13:#fff3df; }
