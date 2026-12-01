@@ -25,6 +25,7 @@ async function driveConfig(): Promise<DriveConfig> {
   return config;
 }
 const redirectUri = `${supabaseUrl}/functions/v1/baba-drive/callback`;
+const driveScope = "https://www.googleapis.com/auth/drive.file";
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -100,7 +101,7 @@ async function connect(device: string, config: DriveConfig) {
   const challenge = base64url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(verifier))));
   await rpc("prepare", { device_secret: device, state_code: state, verifier_value: verifier });
   const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  url.search = new URLSearchParams({ client_id: config.client_id, redirect_uri: redirectUri, scope: "openid email https://www.googleapis.com/auth/drive.file",
+  url.search = new URLSearchParams({ client_id: config.client_id, redirect_uri: redirectUri, scope: `openid email ${driveScope}`,
     response_type: "code", access_type: "offline", prompt: "consent select_account", code_challenge: challenge,
     code_challenge_method: "S256", state }).toString();
   return Response.json({ url: url.href });
@@ -114,6 +115,9 @@ async function callback(url: URL, config: DriveConfig) {
   if (!verifier) return plainMessage("الرابط انتهى. افتح ربط Google Drive من التطبيق تاني.", 400);
   const tokens = await exchange({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: redirectUri }, config);
   if (!tokens.refresh_token || !tokens.access_token) throw new Failure(502);
+  if (typeof tokens.scope !== "string" || !tokens.scope.split(/\s+/).includes(driveScope)) {
+    return plainMessage("إذن حفظ النسخ على Google Drive لسه محتاج موافقتك. ارجع للتطبيق واربط Google Drive تاني، وعلّم على إذن ملفات Google Drive قبل ما تدوس «متابعة».", 403);
+  }
   const identity = await fetch("https://openidconnect.googleapis.com/v1/userinfo", {
     headers: { Authorization: `Bearer ${tokens.access_token}` },
   });
