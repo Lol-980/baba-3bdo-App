@@ -8,9 +8,10 @@
 body { margin: 0; }
 header { background: #12233a; border-block-end: 1px solid #304761; }
 main, nav { max-width: 720px; margin-inline: auto; padding-inline: 24px; }
-nav { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 16px; }
+nav { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding-block: 16px; }
 nav .brand { text-decoration: none; font-weight: 800; }
 nav span { margin-inline-start: 8px; color: #c9a663; font-size: .78rem; white-space: nowrap; }
+.nav-links { display: flex; flex-wrap: wrap; gap: 8px 16px; }
 main { padding-block: 36px; }
 h1 { font-size: clamp(2rem, 5vw, 3rem); line-height: 1.25; margin: 0 0 12px; }
 h2 { font-size: 1.25rem; line-height: 1.45; margin: 0; }
